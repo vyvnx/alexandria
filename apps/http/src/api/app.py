@@ -1,14 +1,19 @@
+import gzip
 import hashlib
+import json
+import os
 import sqlite3
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -20,6 +25,7 @@ from alexandria_core.ingest.pipeline import ingest
 from alexandria_core.ask import ask as graphrag_ask
 from alexandria_core.insights import compute_insights
 from alexandria_core.intake import IntakeRegistry, poll_feeds
+from alexandria_core.layout import relayout
 from alexandria_core.logging_config import configure_logging, get_logger
 from alexandria_core.telemetry import (
     MeteredEmbedder, MeteredLLM, MeteredVision, TelemetryStore, set_current_execution,
@@ -27,6 +33,12 @@ from alexandria_core.telemetry import (
 from engine import factory
 
 log = get_logger("api")
+
+# a hub can have thousands of edges; the dossier lists the first ones + a total
+_NEIGHBOR_CAP = 200
+# the layout worker checks the topology this often and runs once it has been
+# quiet for a whole check, so a burst of ingests costs one layout
+_LAYOUT_POLL_S = 1.0
 
 
 class FeedBody(BaseModel):
@@ -46,11 +58,6 @@ class IngestBody(BaseModel):
     abstraction: Literal["abstract", "balanced", "exhaustive"] | None = None
     # opt-in: screenshot the page and let a VLM read tables/charts (needs a url)
     visual: bool = False
-
-
-class PositionsBody(BaseModel):
-    # node id → [x, y], as settled by the client's layout
-    positions: dict[int, tuple[float, float]]
 
 
 def create_app(store=None, llm=None, embedder=None, settings: Settings | None = None,
@@ -106,6 +113,7 @@ def create_app(store=None, llm=None, embedder=None, settings: Settings | None = 
         payload = row["payload"] or {}
         set_current_execution(eid)
         stage = lambda s: telemetry.set_stage(eid, s)  # noqa: E731
+        store.warm_vectors()  # no-op once warm; reloads after a rolled-back ingest
         try:
             if "file_path" in payload:  # uploaded file (A2b)
                 doc = load_pdf(Path(payload["file_path"]).read_bytes(),
@@ -159,17 +167,39 @@ def create_app(store=None, llm=None, embedder=None, settings: Settings | None = 
             wake.wait(timeout=0.5)
             wake.clear()
 
+    def _layout_worker():
+        # server-side layout: any topology change (ingest, feed intake, dismiss,
+        # merges) makes the graph dirty. writing positions bumps only `version`
+        # (etag + /graph cache), never topology_version, so it can't retrigger
+        seen = prev = None
+        while not stop.wait(_LAYOUT_POLL_S):
+            v = store.topology_version
+            if v != seen and v == prev:
+                seen = v
+                t = time.perf_counter()
+                try:
+                    moved = relayout(store)
+                    log.info("layout: %d node(s) placed in %.1fs", moved, time.perf_counter() - t)
+                except Exception:
+                    log.exception("layout failed")
+            prev = v
+
     @asynccontextmanager
     async def lifespan(_app):
         interrupted = telemetry.recover()
         if interrupted:
             log.warning("failed %d ingest job(s) interrupted by restart", interrupted)
         threading.Thread(target=_worker, name="ingest-worker", daemon=True).start()
+        # knn runs off an in-memory matrix once loaded (seconds on big graphs)
+        threading.Thread(target=store.warm_vectors, name="vec-warm", daemon=True).start()
+        threading.Thread(target=_layout_worker, name="layout", daemon=True).start()
         yield
         stop.set()
         wake.set()
 
     app = FastAPI(title="Alexandria", lifespan=lifespan)
+    # /graph compresses (and caches) its own body; this covers the rest
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.state.store, app.state.llm, app.state.embedder, app.state.settings = (
         store, llm, embedder, settings)
     app.state.vision = vision
@@ -245,10 +275,29 @@ def create_app(store=None, llm=None, embedder=None, settings: Settings | None = 
         # cost/status ledger for the /executions panel (F1)
         return telemetry.list_executions(limit)
 
+    insights_busy = threading.Lock()
+
+    def _refresh_insights():
+        if not insights_busy.acquire(blocking=False):
+            return  # one recompute at a time
+        try:
+            store.memo("insights", lambda: compute_insights(store, settings))
+        except Exception:
+            log.exception("insights recompute failed")
+        finally:
+            insights_busy.release()
+
     @api.get("/insights")
     def insights():
-        # structural insights over the graph tier (D2), computed on demand
-        return compute_insights(store, settings)
+        # structural insights over the graph tier (D2). betweenness and friends
+        # take minutes on big graphs, so a stale result is served while one
+        # background recompute catches up (`stale: true` until it lands)
+        result, fresh = store.memo_peek("insights")
+        if result is None:
+            result, fresh = store.memo("insights", lambda: compute_insights(store, settings)), True
+        elif not fresh:
+            threading.Thread(target=_refresh_insights, name="insights", daemon=True).start()
+        return {**result, "stale": not fresh}
 
     @api.get("/ask")
     def ask_endpoint(q: str = ""):
@@ -316,62 +365,90 @@ def create_app(store=None, llm=None, embedder=None, settings: Settings | None = 
         registry.remove_topic(topic_id)
         return {"removed": topic_id}
 
+    # etag = this process + the store's write counter: any write invalidates,
+    # a restart can't collide. the full-graph body (the big one) is cached with
+    # its gzip bytes per version, so an unchanged graph costs a dict lookup.
+    boot = os.urandom(4).hex()
+    full_cache: dict = {}
+
     @api.get("/graph")
-    def graph(node_id: int | None = None, k: int = 2,
-              bbox: str | None = None, lod: int | None = None):
-        if node_id is not None:
-            ids = set(store.reach(node_id, k))
-            nodes = [n for n in store.all_nodes() if n.id in ids]
-            edges = [e for e in store.all_edges() if e.src_id in ids and e.dst_id in ids]
-        else:
-            nodes = store.all_nodes()
-            edges = store.all_edges()
+    def graph(request: Request, node_id: int | None = None, k: int = 2,
+              bbox: str | None = None, lod: int | None = None, after: str | None = None):
+        version = store.version  # read before the query: a racing write only makes it stale
+        etag = f'W/"{boot}-{version}"'
+        headers = {"ETag": etag, "Cache-Control": "no-cache"}
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        full = node_id is None and bbox is None and lod is None and after is None
+        gz_ok = "gzip" in request.headers.get("accept-encoding", "")
+        if full and full_cache.get("version") == version:
+            if gz_ok:
+                return Response(full_cache["gz"], media_type="application/json",
+                                headers={**headers, "Content-Encoding": "gzip",
+                                         "Vary": "Accept-Encoding"})
+            return Response(full_cache["raw"], media_type="application/json", headers=headers)
+        ids = store.reach(node_id, k) if node_id is not None else None
 
         # viewport query (frontend spec §19 Phase 3): placed nodes inside the
         # box, PLUS every unplaced node — those have no location yet and must
         # reach a client to be placed.
-        # ponytail: python filter over all_nodes; SQL WHERE + R-tree when counts demand
+        box = None
         if bbox is not None:
             try:
                 minx, miny, maxx, maxy = (float(v) for v in bbox.split(","))
             except ValueError:
                 raise HTTPException(422, "bbox must be 'minx,miny,maxx,maxy'")
-            nodes = [n for n in nodes
-                     if n.x is None or (minx <= n.x <= maxx and miny <= n.y <= maxy)]
+            box = (minx, miny, maxx, maxy)
+        if lod is not None and lod < 1:
+            raise HTTPException(422, "lod must be >= 1")
+        after_ids = None
+        if after is not None:
+            parts = after.split(":")
+            if len(parts) != 3 or not all(p.isdigit() for p in parts):
+                raise HTTPException(422, "after must be a cursor from a previous /graph response")
+            after_ids = tuple(int(p) for p in parts)
+        # under the store lock: never read an ingest's uncommitted rows (a rollback
+        # would leave the client holding phantoms); writes now take milliseconds
+        with store.lock:
+            cursor = store.graph_cursor()
+            if after_ids is not None:
+                # delta since a previous response's `cursor`: what ingests appended
+                # plus the nodes a server layout moved
+                nodes, edges = store.graph_rows_after(*after_ids)
+            else:
+                nodes, edges = store.graph_rows(ids, box)
 
         # LOD = keep the N most-connected nodes (degree order).
         # ponytail: importance-capped LOD, not cluster supernodes — those need
         # server-side community detection (Phase 3)
         if lod is not None:
-            if lod < 1:
-                raise HTTPException(422, "lod must be >= 1")
             degree: dict[int, int] = {}
             for e in edges:
-                degree[e.src_id] = degree.get(e.src_id, 0) + 1
-                degree[e.dst_id] = degree.get(e.dst_id, 0) + 1
-            nodes = sorted(nodes, key=lambda n: degree.get(n.id, 0), reverse=True)[:lod]
+                degree[e[0]] = degree.get(e[0], 0) + 1
+                degree[e[1]] = degree.get(e[1], 0) + 1
+            nodes = sorted(nodes, key=lambda n: degree.get(n[0], 0), reverse=True)[:lod]
+            kept = {n[0] for n in nodes}
+            edges = [e for e in edges if e[0] in kept and e[1] in kept]
 
-        if bbox is not None or lod is not None:
-            kept = {n.id for n in nodes}
-            edges = [e for e in edges if e.src_id in kept and e.dst_id in kept]
-
-        return {
-            # trimmed wire shape (roadmap B1): no data blob — the dossier
-            # lazy-loads it via /node/{id}. x/y ship once a layout has settled.
-            "nodes": [{"id": n.id, "kind": n.kind, "name": n.name,
-                       **({"x": n.x, "y": n.y} if n.x is not None else {})}
+        # trimmed wire shape (roadmap B1): no data blob — the dossier
+        # lazy-loads it via /node/{id}. x/y ship once a layout has settled.
+        # serialized here: fastapi's jsonable_encoder was ~5x the cost of the query
+        body = {
+            "nodes": [{"id": n[0], "kind": n[1], "name": n[2],
+                       **({"x": n[3], "y": n[4]} if n[3] is not None else {})}
                       for n in nodes],
-            "edges": [{"src": e.src_id, "dst": e.dst_id, "type": e.type, "weight": e.weight}
+            "edges": [{"src": e[0], "dst": e[1], "type": e[2], "weight": e[3]}
                       for e in edges],
+            "cursor": cursor,
         }
-
-    @api.post("/graph/positions")
-    def save_positions(body: PositionsBody):
-        # phase-0 scaffolding: the client lays out and writes back; retires
-        # when the backend precomputes layout (Phase 3)
-        saved = store.set_positions(
-            {nid: (x, y) for nid, (x, y) in body.positions.items()})
-        return {"saved": saved}
+        raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        if full:
+            full_cache.update(version=version, raw=raw, gz=gzip.compress(raw, 6))
+            if gz_ok:
+                return Response(full_cache["gz"], media_type="application/json",
+                                headers={**headers, "Content-Encoding": "gzip",
+                                         "Vary": "Accept-Encoding"})
+        return Response(raw, media_type="application/json", headers=headers)
 
     @api.get("/search")
     def search(q: str):
@@ -397,15 +474,16 @@ def create_app(store=None, llm=None, embedder=None, settings: Settings | None = 
         n = store.get_node(node_id)
         if not n:
             raise HTTPException(404, "node not found")
-        neighbors = []
-        for e in store.edges_for(node_id):
-            other = store.get_node(e.dst_id if e.src_id == node_id else e.src_id)
-            if other:
-                neighbors.append({"node": _node_dict(other),
-                                  "edge": {"type": e.type, "weight": e.weight,
-                                           "evidence": e.evidence}})
-        return {"node": _node_dict(n), "source": store.get_source(node_id),
-                "neighbors": neighbors}
+        rows, total = store.neighbors(node_id, _NEIGHBOR_CAP)
+        neighbors = [{"node": {"id": r[3], "kind": r[4], "name": r[5],
+                               "data": json.loads(r[6] or "{}")},
+                      "edge": {"type": r[0], "weight": r[1], "evidence": r[2]}}
+                     for r in rows]
+        src = store.get_source(node_id)
+        if src is not None:
+            src.pop("raw_text", None)  # the dossier never shows it; can be ~400KB
+        return {"node": _node_dict(n), "source": src,
+                "neighbors": neighbors, "neighbor_total": total}
 
     @api.post("/node/{node_id}/dismiss")
     def dismiss_node(node_id: int):

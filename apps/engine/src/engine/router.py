@@ -8,7 +8,7 @@ Routing is invisible above the provider seam.
 """
 from collections.abc import Callable
 
-from alexandria_core.providers.base import Extraction, LLMProvider, Relation, TopicMatch
+from alexandria_core.providers.base import Digest, Extraction, LLMProvider, Relation, TopicMatch
 
 
 class RoutedLLM:
@@ -39,6 +39,10 @@ class RoutedLLM:
 
     def relate(self, names: list[str], text: str) -> list[Relation]:
         return self._pick("relate").relate(names, text)
+
+    def digest(self, text: str, **kw) -> Digest | None:
+        # the merged call carries extraction, so it goes where extract goes
+        return self._pick("extract").digest(text, **kw)
 
     def same_topic(self, label_a: str, label_b: str) -> TopicMatch:
         return self._pick("same_topic").same_topic(label_a, label_b)

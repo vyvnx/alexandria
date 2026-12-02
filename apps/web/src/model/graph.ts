@@ -9,6 +9,8 @@ import {
   type EdgeType,
   type GraphResponse,
   type NodeId,
+  type WireEdge,
+  type WireNode,
   type NodeKind,
   type VizConfig,
 } from "./types";
@@ -59,40 +61,137 @@ export function buildGraph(
   const total = data.nodes.length;
 
   data.nodes.forEach((n, i) => {
-    // server-settled position wins; spiral seed only for unplaced newcomers.
-    // `placed` drives the engine's layout decision: no unplaced nodes → no FA2.
-    const placed = n.x != null && n.y != null;
-    const pos = placed ? { x: n.x!, y: n.y! } : seedPosition(i, total);
-    graph.addNode(String(n.id), {
-      label: n.name,
-      kind: n.kind,
-      color: kindColor(n.kind),
-      x: pos.x,
-      y: pos.y,
-      placed,
-      size: 4, // refined by revisit-weight below
-    });
+    // server-settled position wins; spiral seed only until the server lays it out
+    addWireNode(graph, n, seedPosition(i, total));
   });
-
-  for (const e of data.edges) {
-    const src = String(e.src);
-    const dst = String(e.dst);
-    if (!graph.hasNode(src) || !graph.hasNode(dst)) continue;
-    const key = edgeKey(e.src, e.dst, e.type);
-    if (graph.hasEdge(key)) continue;
-    // alpha scaled by weight so weak similar-to links recede (§9)
-    const semantic = isSemantic(e.type);
-    const alpha = semantic ? 0.35 + 0.45 * (e.weight ?? 0.5) : 0.7;
-    graph.addEdgeWithKey(key, src, dst, {
-      etype: e.type,
-      weight: e.weight,
-      color: withAlpha(edgeColor(e.type), alpha),
-      size: semantic ? 0.6 : 1,
-    });
-  }
+  for (const e of data.edges) addWireEdge(graph, e);
 
   sizeByWeight(graph, cfg);
   return graph;
+}
+
+function addWireNode(
+  graph: Graph,
+  n: WireNode,
+  seed: { x: number; y: number },
+  extra: { size?: number; weight?: number } = {},
+): void {
+  const placed = n.x != null && n.y != null;
+  const pos = placed ? { x: n.x!, y: n.y! } : seed;
+  graph.addNode(String(n.id), {
+    label: n.name,
+    kind: n.kind,
+    color: kindColor(n.kind),
+    x: pos.x,
+    y: pos.y,
+    placed,
+    size: 4, // refined by revisit-weight below
+    ...extra,
+  });
+}
+
+function addWireEdge(graph: Graph, e: WireEdge): void {
+  const src = String(e.src);
+  const dst = String(e.dst);
+  if (!graph.hasNode(src) || !graph.hasNode(dst)) return;
+  const key = edgeKey(e.src, e.dst, e.type);
+  if (graph.hasEdge(key)) return;
+  // alpha scaled by weight so weak similar-to links recede (§9)
+  const semantic = isSemantic(e.type);
+  const alpha = semantic ? 0.35 + 0.45 * (e.weight ?? 0.5) : 0.7;
+  graph.addEdgeWithKey(key, src, dst, {
+    etype: e.type,
+    weight: e.weight,
+    color: withAlpha(edgeColor(e.type), alpha),
+    size: semantic ? 0.6 : 1,
+  });
+}
+
+/** Merge a `GET /graph?after=` delta into the live graph in place (no rebuild).
+    Written for a graph Sigma is already rendering, where every attribute write
+    is a renderer event: newcomers are added once with their final position and
+    size, and only existing stars whose weight changed are touched. Newcomers
+    start at the mean of their already-placed neighbours, so the pinned layout
+    only nudges them into place. Returns the ids actually added. */
+export function applyDelta(
+  graph: Graph,
+  delta: GraphResponse,
+  cfg: SizeConfig = DEFAULT_SIZE,
+): string[] {
+  const fresh = new Map<string, WireNode>();
+  const moved = new Map<string, WireNode>(); // known nodes the server layout placed
+  for (const n of delta.nodes) {
+    const id = String(n.id);
+    if (!graph.hasNode(id)) fresh.set(id, n);
+    else if (n.x != null && n.y != null) moved.set(id, n);
+  }
+  // before the newcomers are added, so their centroid seeds use the new spots
+  if (moved.size)
+    graph.updateEachNodeAttributes((id, a) => {
+      const n = moved.get(id);
+      if (n) Object.assign(a, { x: n.x, y: n.y, placed: true });
+      return a;
+    });
+  const kindOf = (id: string) =>
+    fresh.get(id)?.kind ?? (graph.hasNode(id) ? graph.getNodeAttribute(id, "kind") : undefined);
+  const edges = delta.edges.filter((e) => {
+    const s = String(e.src), t = String(e.dst);
+    return kindOf(s) && kindOf(t) && !graph.hasEdge(edgeKey(e.src, e.dst, e.type));
+  });
+
+  // revisit-weight increments (same rule as sizeByWeight) and placed-neighbour sums
+  const inc = new Map<string, number>();
+  const pull = new Map<string, { x: number; y: number; k: number }>();
+  for (const e of edges) {
+    const ends = [String(e.src), String(e.dst)];
+    if (e.type === "mentions" || e.type === "about")
+      for (const end of ends) if (kindOf(end) !== "source") inc.set(end, (inc.get(end) ?? 0) + 1);
+    for (const [a, b] of [ends, [ends[1], ends[0]]]) {
+      if (!fresh.has(a) || !graph.hasNode(b) || !graph.getNodeAttribute(b, "placed")) continue;
+      const p = pull.get(a) ?? { x: 0, y: 0, k: 0 };
+      p.x += graph.getNodeAttribute(b, "x") as number;
+      p.y += graph.getNodeAttribute(b, "y") as number;
+      p.k++;
+      pull.set(a, p);
+    }
+  }
+  let maxOld = 0;
+  graph.forEachNode((_n, a) => {
+    if (a.kind !== "source") maxOld = Math.max(maxOld, (a.weight as number) ?? 0);
+  });
+  let maxNew = maxOld;
+  for (const [id, d] of inc) {
+    const base = fresh.has(id) ? 0 : ((graph.getNodeAttribute(id, "weight") as number) ?? 0);
+    maxNew = Math.max(maxNew, base + d);
+  }
+  const sizeFor = (kind: string, w: number) => {
+    if (kind === "source") return cfg.star_size_min;
+    const t = maxNew > 0 ? Math.sqrt(w / maxNew) : 0;
+    return cfg.star_size_min + t * (cfg.star_size_max - cfg.star_size_min);
+  };
+
+  for (const [id, n] of fresh) {
+    const p = pull.get(id);
+    // small deterministic offset so siblings of one hub don't stack exactly
+    const jitter = ((Number(id) % 17) / 17) * 6.28;
+    const seed = p
+      ? { x: p.x / p.k + Math.cos(jitter), y: p.y / p.k + Math.sin(jitter) }
+      : seedPosition(graph.order, graph.order + 1);
+    const w = inc.get(id) ?? 0;
+    addWireNode(graph, n, seed, { weight: w, size: sizeFor(n.kind, w) });
+  }
+  for (const e of edges) addWireEdge(graph, e);
+
+  if (maxNew !== maxOld) {
+    sizeByWeight(graph, cfg); // the scale moved: every star resizes
+  } else {
+    for (const [id, d] of inc) {
+      if (fresh.has(id)) continue;
+      const w = ((graph.getNodeAttribute(id, "weight") as number) ?? 0) + d;
+      graph.mergeNodeAttributes(id, { weight: w, size: sizeFor(kindOf(id) as string, w) });
+    }
+  }
+  return [...fresh.keys()];
 }
 
 /* Star magnitude ∝ *revisit-weight*: how many distinct sources mention a topic
@@ -108,42 +207,48 @@ export function sizeByWeight(
 ): void {
   const { star_size_min: min, star_size_max: max } = cfg;
 
-  graph.forEachNode((node) => graph.setNodeAttribute(node, "weight", 0));
+  // tally in a plain map, then write once: the graph may already be rendered,
+  // and every single-attribute write would be a renderer event
+  const weight = new Map<string, number>();
   graph.forEachEdge((_edge, attrs, s, t) => {
     const etype = (attrs as { etype?: string }).etype;
     if (etype !== "mentions" && etype !== "about") return;
     for (const end of [s, t]) {
       if (graph.getNodeAttribute(end, "kind") === "source") continue;
-      const w = graph.getNodeAttribute(end, "weight") as number;
-      graph.setNodeAttribute(end, "weight", w + 1);
+      weight.set(end, (weight.get(end) ?? 0) + 1);
     }
   });
 
   let maxW = 0;
-  graph.forEachNode((node) => {
-    if (graph.getNodeAttribute(node, "kind") === "source") return;
-    maxW = Math.max(maxW, graph.getNodeAttribute(node, "weight") as number);
+  graph.forEachNode((node, attrs) => {
+    if (attrs.kind !== "source") maxW = Math.max(maxW, weight.get(node) ?? 0);
   });
 
-  graph.forEachNode((node) => {
-    if (graph.getNodeAttribute(node, "kind") === "source") {
-      graph.setNodeAttribute(node, "size", min); // fixed-small; weighted by colour
-      return;
-    }
-    const w = graph.getNodeAttribute(node, "weight") as number;
-    const t = maxW > 0 ? Math.sqrt(w / maxW) : 0; // sqrt compresses the long tail
-    graph.setNodeAttribute(node, "size", min + t * (max - min));
-  });
+  graph.updateEachNodeAttributes(
+    (node, attrs) => {
+      const w = weight.get(node) ?? 0;
+      attrs.weight = w;
+      if (attrs.kind === "source") {
+        attrs.size = min; // fixed-small; weighted by colour
+      } else {
+        const t = maxW > 0 ? Math.sqrt(w / maxW) : 0; // sqrt compresses the long tail
+        attrs.size = min + t * (max - min);
+      }
+      return attrs;
+    },
+    // no `attributes` hint on purpose: with one, Sigma repaints in place and
+    // throws for nodes added since its last process (applyDelta's newcomers)
+  );
 }
 
-/** Copy settled x/y from a previous graph onto every surviving node of the
-    next one, so a data refresh nudges the layout instead of re-scrambling it
+/** Copy x/y from a previous graph onto every surviving node the server hasn't
+    placed yet, so a data refresh nudges the layout instead of re-scrambling it
     (seed positions are index-based and shift when the node list changes).
-    Carried nodes count as `placed`; new nodes keep their seed and FA2 pulls
-    them in from there. */
+    Server positions always win. Carried nodes count as `placed`; new nodes
+    keep their seed. */
 export function carryPositions(prev: Graph, next: Graph): void {
-  next.forEachNode((node) => {
-    if (!prev.hasNode(node)) return;
+  next.forEachNode((node, attrs) => {
+    if (attrs.placed || !prev.hasNode(node)) return;
     next.setNodeAttribute(node, "x", prev.getNodeAttribute(node, "x"));
     next.setNodeAttribute(node, "y", prev.getNodeAttribute(node, "y"));
     next.setNodeAttribute(node, "placed", true);

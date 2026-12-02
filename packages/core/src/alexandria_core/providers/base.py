@@ -35,6 +35,14 @@ class TopicMatch:
     reason: str = ""
 
 
+@dataclass
+class Digest:
+    """Merged ingest call output: summary + extraction + relations from one prompt."""
+    summary: str
+    extraction: Extraction
+    relations: list[Relation] = field(default_factory=list)
+
+
 class LLMProvider(Protocol):
     def summarize(self, text: str) -> str: ...
     # interests/avoid personalize the prompt: recurring topics as positive
@@ -42,6 +50,10 @@ class LLMProvider(Protocol):
     def extract(self, text: str, *, abstraction: str = "balanced",
                 interests: Sequence[str] = (), avoid: Sequence[str] = ()) -> Extraction: ...
     def relate(self, names: list[str], text: str) -> list[Relation]: ...
+    # merged ingest call (settings.ingest_llm_mode="merged"): summarize + extract +
+    # relate in one round-trip. None ⇒ output failed validation; caller falls back.
+    def digest(self, text: str, *, abstraction: str = "balanced",
+               interests: Sequence[str] = (), avoid: Sequence[str] = ()) -> Digest | None: ...
     # Gray-zone resolver adjudicator: are two labels the same topic? (low-temp, JSON).
     def same_topic(self, label_a: str, label_b: str) -> TopicMatch: ...
     # GraphRAG synthesis: answer a question from numbered context passages,

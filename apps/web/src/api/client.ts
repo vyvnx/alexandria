@@ -57,9 +57,11 @@ export const api = {
   /** Viz tunables (star sizing + galaxy clustering knobs) from the backend. */
   config: () => request<VizConfig>("/config"),
 
-  /** Full graph, or a k-hop neighborhood around one node. */
-  graph: (opts?: { nodeId?: number; k?: number }) => {
+  /** Full graph, a k-hop neighborhood around one node, or (`after`) only what
+      was added — or moved by the server layout — since a previous response's cursor. */
+  graph: (opts?: { nodeId?: number; k?: number; after?: string }) => {
     const params = new URLSearchParams();
+    if (opts?.after != null) params.set("after", opts.after);
     if (opts?.nodeId != null) params.set("node_id", String(opts.nodeId));
     if (opts?.k != null) params.set("k", String(opts.k));
     const qs = params.toString();
@@ -67,14 +69,6 @@ export const api = {
   },
 
   node: (id: number) => request<NodeDetail>(`/node/${id}`),
-
-  /** Write settled layout positions back so the sky persists across reloads.
-      Phase-0 scaffolding — retires when the backend precomputes layout. */
-  savePositions: (positions: Record<number, [number, number]>) =>
-    request<{ saved: number }>("/graph/positions", {
-      method: "POST",
-      body: JSON.stringify({ positions }),
-    }),
 
   /** Dismiss a node as "not interested": deletes it and suppresses the topic
       in future ingests. */

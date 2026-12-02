@@ -49,6 +49,8 @@ export interface WireEdge {
 export interface GraphResponse {
   nodes: WireNode[];
   edges: WireEdge[];
+  /** opaque; pass as `after` to fetch only what was added (or laid out) since this response */
+  cursor?: string;
 }
 
 export interface SearchHit {
@@ -76,6 +78,8 @@ export interface NodeDetail {
   node: WireNode;
   source: SourceDetail | null;
   neighbors: NeighborEntry[];
+  // the server caps `neighbors` on hubs; this is the full count
+  neighbor_total?: number;
 }
 
 export interface IngestResult {

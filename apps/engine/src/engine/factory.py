@@ -22,7 +22,8 @@ def build_llm(settings: Settings, over_budget=None) -> LLMProvider:
             if url not in providers:
                 providers[url] = OpenAIProvider(
                     api_key=settings.openai_api_key, model=settings.openai_model,
-                    base_url=url or None)
+                    base_url=url or None, timeout=settings.openai_timeout_s,
+                    max_retries=settings.openai_max_retries)
             return providers[url]
 
         overrides = {task: getattr(settings, f"{task}_base_url")
@@ -67,5 +68,7 @@ def build_vision(settings: Settings) -> VisionProvider:
         from .openai_provider import OpenAIProvider
         return OpenAIProvider(api_key=settings.openai_api_key,
                               model=settings.openai_vision_model,
-                              base_url=settings.openai_base_url or None)
+                              base_url=settings.openai_base_url or None,
+                              timeout=settings.openai_timeout_s,
+                              max_retries=settings.openai_max_retries)
     raise ValueError(f"unknown llm provider: {settings.llm}")

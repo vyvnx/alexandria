@@ -1,4 +1,4 @@
-/* Phase 0 GraphEngine: Sigma.js v3 + graphology + ForceAtlas2 in a Worker.
+/* Phase 0 GraphEngine: Sigma.js v3 + graphology; positions come from the server layout.
    Carries the design to ~50k nodes (frontend-architecture §19, Phase 0).
 
    The load-bearing rule lives here: hover, selection, filtering and highlight
@@ -8,12 +8,10 @@
    implementation of the same interface — no UI change. */
 
 import Graph from "graphology";
-import forceAtlas2 from "graphology-layout-forceatlas2";
-import FA2Layout from "graphology-layout-forceatlas2/worker";
 import type { Attributes } from "graphology-types";
 import Sigma from "sigma";
 import type { Settings } from "sigma/settings";
-import type { CameraState, EdgeDisplayData, NodeDisplayData } from "sigma/types";
+import type { EdgeDisplayData, NodeDisplayData } from "sigma/types";
 
 import type { FilterMask } from "../model/filters";
 import type { GalaxyMap } from "../model/galaxies";
@@ -25,7 +23,6 @@ import type {
   EngineEventHandler,
   EngineEventName,
   EngineEvents,
-  EngineOptions,
   GraphEngine,
   NodeVisualAttrs,
 } from "./engine";
@@ -43,6 +40,9 @@ const ZONE_DASH = [5, 7]; // delicate dashed-boundary pattern
 const ZONE_STROKE_ALPHA = 0.3; // discreet, like constellation lines on a sky chart
 const ZONE_LABEL_ALPHA = 0.6;
 const ZONE_FONT = '400 12px "JetBrains Mono", ui-monospace, monospace';
+
+// Above this many nodes, edges hide while the camera moves (render cost).
+const HIDE_EDGES_ON_MOVE_AT = 10_000;
 
 /** hex `#rrggbb` → `rgba(...)` so zone strokes/labels can carry an alpha. */
 function withAlpha(hex: string, alpha: number): string {
@@ -84,7 +84,8 @@ function traceSmoothClosedPath(ctx: CanvasRenderingContext2D, pts: Point[]): voi
     instead of re-deriving the hull from every member each frame. Rebuilt only
     when node positions move (layout running) or membership/filters/data change. */
 interface HullCacheEntry {
-  color: string;
+  stroke: string; // rgba strings precomputed once, not per frame
+  fill: string;
   name: string;
   /** true → `pts` is the convex-hull ring; false → `pts` is all members (the
       ≤2 / collinear circle fallback). */
@@ -97,12 +98,7 @@ export class SigmaEngine implements GraphEngine {
   private sigma?: Sigma;
   private graph?: Graph;
   private container?: HTMLElement;
-  private fa2?: FA2Layout;
-  private animate = true;
-  private settleTimer?: ReturnType<typeof setTimeout>;
-  // true while a layout run's final positions haven't been reported yet —
-  // gates the `settled` emit so skipped layouts never phantom-save
-  private layoutRan = false;
+  private refreshFrame?: number;
 
   // imperative interaction state — the whole point of this class
   private hovered: NodeId | null = null;
@@ -110,6 +106,7 @@ export class SigmaEngine implements GraphEngine {
   private focusNodes = new Set<NodeId>();
   private focusEdges = new Set<EdgeId>();
   private filters: FilterMask | null = null;
+  private allKindsOn = true; // fast path: skip per-edge endpoint lookups
   private sizeOverride: Record<NodeId, number> = {};
   private colorOverride: Record<NodeId, string> = {};
 
@@ -128,9 +125,8 @@ export class SigmaEngine implements GraphEngine {
   // type-safety at the boundary.
   private listeners: Record<string, Array<(payload: never) => void>> = {};
 
-  init(container: HTMLElement, opts?: EngineOptions): void {
+  init(container: HTMLElement): void {
     this.container = container;
-    this.animate = opts?.animateLayout ?? true;
     this.mount();
   }
 
@@ -141,33 +137,24 @@ export class SigmaEngine implements GraphEngine {
     this.mount();
   }
 
-  /** (Re)create the Sigma renderer once both a container and a graph exist. */
+  /** Create the Sigma renderer once both a container and a graph exist; later
+      data swaps reuse it (setGraph) so the WebGL contexts aren't rebuilt. */
   private mount(): void {
     if (!this.container || !this.graph) return;
-    // the user's pan/zoom survives a data refresh
-    let camera: CameraState | undefined;
     if (this.sigma) {
-      camera = this.sigma.getCamera().getState();
-      // Tear down without stopLayout()'s refresh(): this.graph already points at
-      // the new graph, so refreshing the doomed Sigma runs the edge reducer over
-      // the OLD graph's edges and throws on any the new graph dropped (dismiss).
-      // fa2.kill() below already stops the worker.
-      clearTimeout(this.settleTimer);
-      this.layoutRan = false; // an interrupted settle is never reported
-      this.fa2?.kill();
-      this.fa2 = undefined;
-      this.sigma.kill();
-      this.sigma = undefined;
+      // the user's pan/zoom survives a data refresh (same renderer, same camera)
+      this.sigma.setGraph(this.graph);
+    } else {
+      this.sigma = new Sigma(this.graph, this.container, this.buildSettings());
+      this.wireEvents();
+      this.createOverlay();
+      // Redraw zone boundaries after every Sigma render, so hulls track nodes
+      // on zoom/pan without any React involvement.
+      this.sigma.on("afterRender", () => this.drawGalaxies());
     }
-    this.sigma = new Sigma(this.graph, this.container, this.buildSettings());
-    if (camera) this.sigma.getCamera().setState(camera);
-    this.wireEvents();
-    this.createOverlay();
-    // Redraw zone boundaries after every Sigma render, so hulls track nodes
-    // through the FA2 settle and on zoom/pan without any React involvement.
-    this.sigma.on("afterRender", () => this.drawGalaxies());
-    this.galaxiesDirty = true; // fresh renderer + positions → recompute hulls
-    this.startLayout();
+    this.sigma.setSetting("hideEdgesOnMove", this.graph.order >= HIDE_EDGES_ON_MOVE_AT);
+    this.galaxiesDirty = true; // fresh positions → recompute hulls
+    this.sigma.scheduleRender(); // setGraph/new Sigma already processed it
   }
 
   private buildSettings(): Partial<Settings> {
@@ -187,10 +174,8 @@ export class SigmaEngine implements GraphEngine {
       zIndex: true,
       minCameraRatio: 0.05,
       maxCameraRatio: 14,
-      // Keep edges + labels visible while panning/zooming. (These hide-on-move
-      // flags are a perf escape hatch for the 100k+ tier — at v1 scale they
-      // just make everything but the dots flicker away during interaction.
-      // Phase 1 can re-enable them adaptively above a node-count threshold.)
+      // Keep edges + labels visible while panning/zooming on small graphs; mount()
+      // turns edge hiding on adaptively above HIDE_EDGES_ON_MOVE_AT nodes.
       hideEdgesOnMove: false,
       hideLabelsOnMove: false,
       // Ink-on-parchment hover tag instead of the default white-on-white box.
@@ -238,7 +223,7 @@ export class SigmaEngine implements GraphEngine {
       return res;
     }
     const [s, t] = g.extremities(edge);
-    if (this.filters) {
+    if (this.filters && !this.allKindsOn) {
       const ks = g.getNodeAttribute(s, "kind") as string;
       const kt = g.getNodeAttribute(t, "kind") as string;
       if (!this.filters.kinds[ks as never] || !this.filters.kinds[kt as never]) {
@@ -265,14 +250,17 @@ export class SigmaEngine implements GraphEngine {
   private wireEvents(): void {
     const s = this.sigma;
     if (!s) return;
+    // hover only changes the hovered node's own display data: repaint just it
     s.on("enterNode", ({ node }) => {
+      const prev = this.hovered;
       this.hovered = node;
-      this.refresh();
+      this.repaint(prev ? [prev, node] : [node], []);
       this.emit("hover", { id: node });
     });
     s.on("leaveNode", () => {
+      const prev = this.hovered;
       this.hovered = null;
-      this.refresh();
+      if (prev) this.repaint([prev], []);
       this.emit("hover", { id: null });
     });
     s.on("clickNode", ({ node }) => {
@@ -290,20 +278,22 @@ export class SigmaEngine implements GraphEngine {
 
   setFilters(mask: FilterMask): void {
     this.filters = mask;
+    this.allKindsOn = Object.values(mask.kinds).every(Boolean);
     this.galaxiesDirty = true; // filter changes which members a hull encloses
-    this.refresh();
+    this.requestRefresh();
   }
 
   setNodeAttributes(attrs: NodeVisualAttrs): void {
     if (attrs.size) this.sizeOverride = { ...this.sizeOverride, ...attrs.size };
     if (attrs.color) this.colorOverride = { ...this.colorOverride, ...attrs.color };
-    this.refresh();
+    this.requestRefresh();
   }
 
   setGalaxies(map: GalaxyMap): void {
     this.galaxies = map;
     this.galaxiesDirty = true;
-    this.refresh(); // a render → afterRender → drawGalaxies (or no-op until mount)
+    // overlay only: a render → afterRender → drawGalaxies, no Sigma re-process
+    this.sigma?.scheduleRender();
   }
 
   /** A transparent canvas above Sigma's layers for the zone boundaries. It is
@@ -360,10 +350,10 @@ export class SigmaEngine implements GraphEngine {
     if (!map || this.filters?.zones === false) return;
 
     // Rebuild the (graph-space) hull cache only when geometry can have changed:
-    // while the layout is moving nodes, or after a membership/filter/data edit.
-    // On a settled graph, pan/zoom skip this and go straight to re-projection —
-    // that's what keeps the overlay off the per-frame hot path.
-    if (this.galaxiesDirty || (this.fa2?.isRunning() ?? false)) {
+    // after a layout position sync, or a membership/filter/data edit. Pan/zoom
+    // skip this and go straight to re-projection — that's what keeps the
+    // overlay off the per-frame hot path.
+    if (this.galaxiesDirty) {
       this.buildHullCache();
       this.galaxiesDirty = false;
     }
@@ -382,7 +372,7 @@ export class SigmaEngine implements GraphEngine {
       const center = s.graphToViewport(entry.center);
       const pts = entry.pts.map((p) => s.graphToViewport(p));
 
-      ctx.strokeStyle = withAlpha(entry.color, ZONE_STROKE_ALPHA);
+      ctx.strokeStyle = entry.stroke;
       ctx.setLineDash(ZONE_DASH);
       ctx.beginPath();
 
@@ -407,7 +397,7 @@ export class SigmaEngine implements GraphEngine {
 
       // The name floats above the zone, dim and solid (no dash on text).
       ctx.setLineDash([]);
-      ctx.fillStyle = withAlpha(entry.color, ZONE_LABEL_ALPHA);
+      ctx.fillStyle = entry.fill;
       ctx.fillText(entry.name, center.x, labelY);
     }
   }
@@ -437,32 +427,71 @@ export class SigmaEngine implements GraphEngine {
 
       const center = centroid(pts);
       const hull = pts.length >= 3 ? convexHull(pts) : null;
+      const stroke = withAlpha(galaxy.color, ZONE_STROKE_ALPHA);
+      const fill = withAlpha(galaxy.color, ZONE_LABEL_ALPHA);
       this.hullCache.push(
         hull
-          ? { color: galaxy.color, name: galaxy.name, hull: true, pts: hull, center }
-          : { color: galaxy.color, name: galaxy.name, hull: false, pts, center },
+          ? { stroke, fill, name: galaxy.name, hull: true, pts: hull, center }
+          : { stroke, fill, name: galaxy.name, hull: false, pts, center },
       );
     }
   }
 
   select(id: NodeId | null): void {
+    const before = this.focusSnapshot();
     this.selected = id;
-    this.focusNodes.clear();
-    this.focusEdges.clear();
+    this.focusNodes = new Set();
+    this.focusEdges = new Set();
     const g = this.graph;
     if (id && g?.hasNode(id)) {
       this.focusNodes.add(id);
       g.forEachNeighbor(id, (n) => this.focusNodes.add(n));
       g.forEachEdge(id, (edge) => this.focusEdges.add(edge));
     }
-    this.refresh();
+    this.repaintFocus(before);
   }
 
   highlight(ids: { nodes: NodeId[]; edges: EdgeId[] }): void {
+    const before = this.focusSnapshot();
     this.focusNodes = new Set(ids.nodes);
     this.focusEdges = new Set(ids.edges);
     this.selected = ids.nodes[0] ?? null;
-    this.refresh();
+    this.repaintFocus(before);
+  }
+
+  private focusSnapshot() {
+    return { nodes: this.focusNodes, edges: this.focusEdges, selected: this.selected };
+  }
+
+  /** Repaint only what a focus change touched. When focus turns on or off every
+      node/edge changes tint; otherwise only the old and new neighborhoods do. */
+  private repaintFocus(before: { nodes: Set<NodeId>; edges: Set<EdgeId>; selected: NodeId | null }) {
+    const g = this.graph;
+    if (!g) return;
+    if ((before.nodes.size > 0) !== (this.focusNodes.size > 0)) {
+      this.repaint(g.nodes(), g.edges());
+      return;
+    }
+    const nodes = new Set<NodeId>([...before.nodes, ...this.focusNodes]);
+    if (before.selected) nodes.add(before.selected);
+    if (this.selected) nodes.add(this.selected);
+    const edges = new Set<EdgeId>([...before.edges, ...this.focusEdges]);
+    for (const n of nodes) if (g.hasNode(n)) g.forEachEdge(n, (e) => edges.add(e));
+    this.repaint([...nodes].filter((n) => g.hasNode(n)), [...edges].filter((e) => g.hasEdge(e)));
+  }
+
+  /** Re-run the reducers for just these nodes/edges and repaint them in place —
+      no re-indexation. zIndex isn't re-sorted this way; muted vs lit tints carry
+      the focus. Falls back to a full refresh if Sigma can't repaint one (e.g. a
+      node a filter keeps out of the programs). */
+  private repaint(nodes: string[], edges: string[]): void {
+    const s = this.sigma;
+    if (!s) return;
+    try {
+      s.refresh({ partialGraph: { nodes, edges }, skipIndexation: true });
+    } catch {
+      s.refresh();
+    }
   }
 
   focusNode(id: NodeId, opts?: { zoom?: number; durationMs?: number }): void {
@@ -476,59 +505,9 @@ export class SigmaEngine implements GraphEngine {
     );
   }
 
-  startLayout(): void {
-    const g = this.graph;
-    if (!g || g.order === 0) return;
-    // Everything already has a settled position (server-side or carried from
-    // the previous graph) → no simulation at all: the sky appears as it was
-    // left. Only unplaced newcomers are worth a layout run.
-    if (g.findNode((_n, attrs) => !attrs.placed) == null) {
-      this.refresh();
-      return;
-    }
-    this.layoutRan = true;
-    if (this.animate) {
-      if (!this.fa2) {
-        const settings = forceAtlas2.inferSettings(g);
-        this.fa2 = new FA2Layout(g, { settings });
-      }
-      this.fa2.start();
-      // Auto-settle: let it run a budget proportional to size, then stop so we
-      // aren't spinning the CPU on a settled graph. Re-runs on new data.
-      clearTimeout(this.settleTimer);
-      const ms = Math.min(8000, 1500 + g.order * 4);
-      this.settleTimer = setTimeout(() => this.stopLayout(), ms);
-    } else {
-      // Reduced motion: jump straight to a settled layout, no visible churn.
-      forceAtlas2.assign(g, { iterations: 200, settings: forceAtlas2.inferSettings(g) });
-      this.sigma?.refresh();
-      this.emitSettled();
-    }
-  }
-
-  stopLayout(): void {
-    clearTimeout(this.settleTimer);
-    if (this.fa2?.isRunning()) this.fa2.stop();
-    // The layout just froze while still expanding. Force one rebuild from the
-    // final resting positions — otherwise the cache stays a batch behind the
-    // last spread and the boundary clips members that drifted outside it.
-    this.galaxiesDirty = true;
-    this.refresh();
-    this.emitSettled();
-  }
-
-  /** Report a finished layout run exactly once: every node is now placed, and
-      the final positions go out for persistence. No-op if no layout ran. */
-  private emitSettled(): void {
-    const g = this.graph;
-    if (!this.layoutRan || !g) return;
-    this.layoutRan = false;
-    const positions: Record<NodeId, { x: number; y: number }> = {};
-    g.forEachNode((node, attrs) => {
-      g.setNodeAttribute(node, "placed", true);
-      positions[node] = { x: attrs.x as number, y: attrs.y as number };
-    });
-    this.emit("settled", { positions });
+  positionsChanged(): void {
+    this.galaxiesDirty = true; // hulls follow the stars
+    this.sigma?.scheduleRender(); // the attribute writes already re-processed
   }
 
   on<E extends EngineEventName>(event: E, cb: EngineEventHandler<E>): void {
@@ -539,14 +518,18 @@ export class SigmaEngine implements GraphEngine {
     for (const cb of this.listeners[event] ?? []) cb(payload as never);
   }
 
-  private refresh(): void {
-    this.sigma?.refresh();
+  /** Coalesce full refreshes to one per frame: load calls setData +
+      setGalaxies + setFilters back to back, which used to cost three passes. */
+  private requestRefresh(): void {
+    if (this.refreshFrame != null) return;
+    this.refreshFrame = requestAnimationFrame(() => {
+      this.refreshFrame = undefined;
+      this.sigma?.refresh();
+    });
   }
 
   dispose(): void {
-    this.stopLayout();
-    this.fa2?.kill();
-    this.fa2 = undefined;
+    if (this.refreshFrame != null) cancelAnimationFrame(this.refreshFrame);
     this.sigma?.kill();
     this.sigma = undefined;
     this.removeOverlay();

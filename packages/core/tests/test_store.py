@@ -94,7 +94,7 @@ def test_dismiss_node_removes_and_records(store):
     assert dname == "Patreon"
     if store.vec_available:
         assert dvec is not None and len(dvec) == 1024
-        assert abs(dvec[0] - 0.1) < 1e-6
+        assert dvec == [dvec[0]] * 1024 and dvec[0] > 0  # int8 keeps the direction, not the scale
     else:
         assert dvec is None
 

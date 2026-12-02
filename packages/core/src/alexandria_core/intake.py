@@ -165,10 +165,14 @@ def topic_names(registry: IntakeRegistry, store, settings) -> list[str]:
     recurring = [name for name, _, _ in store.interest_pool(
         half_life_days=settings.interest_half_life_days,
         min_weight=settings.interest_min_weight)]
-    pr = pagerank(build_adjacency(store))
-    concepts = {n.id: n.name for n in store.all_nodes() if n.kind == KIND_CONCEPT}
-    ranked = [concepts[i] for i in sorted(concepts, key=lambda i: -pr.get(i, 0.0))
-              if pr.get(i, 0.0) > 0]
+    def rank_concepts():
+        pr = pagerank(build_adjacency(store))
+        concepts = {nid: name for nid, kind, name in store.topic_nodes() if kind == KIND_CONCEPT}
+        return [concepts[i] for i in sorted(concepts, key=lambda i: -pr.get(i, 0.0))
+                if pr.get(i, 0.0) > 0]
+
+    # pagerank over the whole graph: seconds at 50k nodes, so cached per topology
+    ranked = store.memo("topic_pagerank", rank_concepts)
     learned = list(dict.fromkeys(recurring + ranked))[:settings.learned_topics_top_n]
     return list(dict.fromkeys(explicit + learned))
 

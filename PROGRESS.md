@@ -8,6 +8,7 @@ Tracks implementation of `docs/roadmap/2026-07-09-target-architecture.md`.
 - [x] **H0 — Headroom** · plan: `docs/superpowers/plans/2026-07-09-target-architecture-h0.md` · done 2026-07-09, branch `feat/target-arch-h0` (147 py + 42 web tests green)
 - [x] **H1 — It reads for you** · plan: `docs/superpowers/plans/2026-07-10-target-architecture-h1.md` · done 2026-07-10, merged to main 2026-07-10 (192 py + 42 web tests green, verified e2e)
 - [x] **H2 — It thinks** · plan: `docs/superpowers/plans/2026-07-10-target-architecture-h2.md` · done 2026-07-10, branch `feat/target-arch-h2` (221 py + 42 web tests green, verified e2e)
+- [ ] **perf — fast ingest + rendering** · plan: `docs/superpowers/plans/2026-12-01-perf.md` · done 2026-12-01, uncommitted on branch `perf/full-optimization` (227 py + 44 web green, verified e2e) — snapshot the db before running it on real data: new raw_text rows are compressed, db switches to wal, new `id_hw` table
 - [ ] H3 — Billion-tier (Kùzu/Lance/DuckDB, LSH, tile server) — trigger: measured ceilings only
 
 ## H0 tasks
