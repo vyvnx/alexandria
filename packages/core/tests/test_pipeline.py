@@ -289,3 +289,40 @@ def test_ingest_accepts_a_preloaded_doc_and_dedups(built):
     second = ingest(s["store"], s["llm"], s["embedder"], s["settings"], doc=doc,
                     fetch=lambda u: None)
     assert second.deduped is True and second.source_id == first.source_id
+
+
+# repro: a failed ingest used to commit the source + content hash before relate
+# ran, so retrying the same content was deduped forever
+def test_failed_ingest_leaves_nothing_and_can_be_retried(built):
+    from alexandria_core.providers.fake import FakeLLM
+
+    class _RelateFails(FakeLLM):
+        def relate(self, names, text):
+            raise RuntimeError("llm down")
+
+    s = built
+    with pytest.raises(RuntimeError):
+        ingest(s["store"], _RelateFails(), s["embedder"], s["settings"], note="Kafka streams logs")
+    assert s["store"].all_nodes() == []
+    res = ingest(s["store"], s["llm"], s["embedder"], s["settings"], note="Kafka streams logs")
+    assert not res.deduped and res.nodes_added > 0
+
+
+# repro: a node dismissed between resolve and the writes raised a foreign-key
+# error and left a half-written ingest
+def test_dismiss_during_ingest_is_honoured(built):
+    from alexandria_core.providers.fake import FakeLLM
+
+    s = built
+    ingest(s["store"], s["llm"], s["embedder"], s["settings"], note="Kafka streams logs")
+    kafka = s["store"].find_node_by_name("Kafka", KIND_ENTITY)
+
+    class _DismissDuringRelate(FakeLLM):
+        def relate(self, names, text):
+            s["store"].dismiss_node(kafka.id)  # lands after resolve matched Kafka
+            return super().relate(names, text)
+
+    res = ingest(s["store"], _DismissDuringRelate(), s["embedder"], s["settings"],
+                 note="Kafka streams logs again")
+    assert not res.deduped
+    assert s["store"].get_node(kafka.id) is None

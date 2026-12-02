@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     # any OpenAI-compatible server (llama.cpp, vLLM, LM Studio, OpenRouter, ...);
     # empty ⇒ api.openai.com
     openai_base_url: str = ""
+    # per-request read timeout and retries. the sdk defaults (600s, 2 retries)
+    # could stall the single ingest worker ~30 min on one hung call; 300s still
+    # leaves room for a slow local server on a long extraction
+    openai_timeout_s: float = 300.0
+    openai_max_retries: int = 1
 
     # Per-task routing (roadmap A4/F4, small-model roadmap item B): optional
     # base-URL overrides so easy jobs hit a small local server; empty ⇒ the
@@ -35,6 +40,12 @@ class Settings(BaseSettings):
     relate_base_url: str = ""
     same_topic_base_url: str = ""
     fallback_base_url: str = ""
+
+    # ingest llm calls: "separate" = summarize/extract/relate as their own calls
+    # (run in parallel); "merged" = one digest call per article (saves re-prefilling
+    # the article on local models, fewer calls on hosted ones). malformed merged
+    # output falls back to the separate calls.
+    ingest_llm_mode: Literal["separate", "merged"] = "separate"
 
     # visual enrichment (opt-in): screenshot + VLM read of the tables/charts/
     # figures trafilatura drops. see docs/superpowers/specs/2026-07-02-pixelrag-*.

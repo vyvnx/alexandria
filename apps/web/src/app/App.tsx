@@ -1,10 +1,11 @@
 import { AlertTriangle, Sparkles, Telescope } from "lucide-react";
+import type Graph from "graphology";
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "../api/client";
 import { useGraphEngine } from "../hooks/useGraphEngine";
 import { detectGalaxies } from "../model/galaxies";
-import { buildGraph } from "../model/graph";
+import { applyDelta, buildGraph, edgeKey, sizeByWeight } from "../model/graph";
 import {
   countGraph,
   defaultMask,
@@ -24,6 +25,7 @@ import type {
   NodeId,
   NodeKind,
   VizConfig,
+  WireNode,
 } from "../model/types";
 
 // Viz tunables fall back to the plan's defaults if GET /config is unreachable,
@@ -35,6 +37,8 @@ const DEFAULT_CONFIG: VizConfig = {
   min_galaxy_size: 3,
   extraction_abstraction: "balanced",
 };
+// while the server has nodes left to lay out, ask for its positions this often
+const LAYOUT_POLL_MS = 2000;
 import { ActionDock } from "../ui/ActionDock";
 import { AtlasMenu } from "../ui/AtlasMenu";
 import { ChartProgress } from "../ui/ChartProgress";
@@ -57,18 +61,20 @@ export function App() {
 
   const maskRef = useRef(mask);
   const pendingFocus = useRef<number | null>(null);
+  // the live graph the engine renders, plus the wire rows it came from (for the
+  // legend counts) — deltas and dismissals edit these in place, no full reload
+  const graphRef = useRef<Graph | null>(null);
+  const wireRef = useRef<GraphResponse | null>(null);
+  const configRef = useRef(config);
+  // node ids the server hasn't laid out yet; polled for until a delta places them
+  const awaitingLayout = useRef(new Set<number>());
+  const pollTimer = useRef<ReturnType<typeof setTimeout>>();
+  // deltas apply one at a time (an ingest and a layout poll can overlap)
+  const deltaChain = useRef<Promise<void>>(Promise.resolve());
 
   const { containerRef, engineRef, webgl2 } = useGraphEngine(
     (id: NodeId | null) => {
       setSelectedId(id == null ? null : Number(id));
-    },
-    // A layout settled — persist the sky so reloads skip the simulation.
-    // Fire-and-forget: a lost save is retried by the next settle.
-    (positions) => {
-      const payload: Record<number, [number, number]> = {};
-      for (const [id, p] of Object.entries(positions))
-        payload[Number(id)] = [p.x, p.y];
-      api.savePositions(payload).catch(() => undefined);
     },
   );
 
@@ -82,14 +88,27 @@ export function App() {
       .then(setConfig)
       .catch(() => undefined); // keep DEFAULT_CONFIG on failure
     void loadGraph();
+    return () => clearTimeout(pollTimer.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** Track which nodes still lack a server position and poll until none do. */
+  function awaitLayout(nodes: WireNode[]) {
+    for (const n of nodes)
+      if (n.x == null) awaitingLayout.current.add(n.id);
+      else awaitingLayout.current.delete(n.id);
+    clearTimeout(pollTimer.current);
+    if (awaitingLayout.current.size)
+      pollTimer.current = setTimeout(() => void loadDelta(), LAYOUT_POLL_MS);
+  }
 
   async function loadGraph() {
     try {
       const data = await api.graph();
       setGraphData(data);
       setCounts(countGraph(data));
+      awaitingLayout.current.clear();
+      awaitLayout(data.nodes);
     } catch (err) {
       setToast({
         msg: err instanceof Error ? err.message : "Couldn't load the atlas.",
@@ -103,12 +122,22 @@ export function App() {
   // membership are computed here, in the browser, so the hulls match the layout.
   useEffect(() => {
     if (!graphData) return;
+    configRef.current = config;
     const g = buildGraph(graphData, config);
+    graphRef.current = g;
+    wireRef.current = graphData;
     engineRef.current?.setData(g);
-    const galaxies = detectGalaxies(g, config);
-    engineRef.current?.setGalaxies(galaxies);
     engineRef.current?.setFilters(maskRef.current);
-    setCounts((c) => (c ? { ...c, galaxies: galaxies.byId.length } : c));
+    return refreshGalaxies(g);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graphData, config]);
+
+  /** Recluster + recount after the graph changed, then fly to a pending focus. */
+  function refreshGalaxies(g: Graph) {
+    const galaxies = detectGalaxies(g, configRef.current);
+    engineRef.current?.setGalaxies(galaxies);
+    if (wireRef.current)
+      setCounts({ ...countGraph(wireRef.current), galaxies: galaxies.byId.length });
     if (pendingFocus.current != null) {
       const id = String(pendingFocus.current);
       pendingFocus.current = null;
@@ -118,8 +147,43 @@ export function App() {
       }, 220);
       return () => clearTimeout(timer);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graphData, config]);
+    return undefined;
+  }
+
+  /** After an ingest or a layout poll: fetch only what was added (or moved by
+      the server layout) and merge it into the live graph (falls back to a full
+      load before the first one landed). */
+  function loadDelta(): Promise<void> {
+    deltaChain.current = deltaChain.current.then(applyNextDelta);
+    return deltaChain.current;
+  }
+
+  async function applyNextDelta() {
+    const g = graphRef.current;
+    const wire = wireRef.current;
+    if (!g || !wire?.cursor) return loadGraph();
+    try {
+      const delta = await api.graph({ after: wire.cursor });
+      // the cursor is inclusive: count only rows the graph didn't already hold
+      // and actually took (an edge to a dismissed node is skipped)
+      const key = (e: { src: number; dst: number; type: string }) => edgeKey(e.src, e.dst, e.type);
+      const newNodes = delta.nodes.filter((n) => !g.hasNode(String(n.id)));
+      const newEdges = delta.edges.filter((e) => !g.hasEdge(key(e)));
+      applyDelta(g, delta, configRef.current);
+      wireRef.current = {
+        nodes: [...wire.nodes, ...newNodes],
+        edges: [...wire.edges, ...newEdges.filter((e) => g.hasEdge(key(e)))],
+        cursor: delta.cursor,
+      };
+      engineRef.current?.positionsChanged();
+      // positions alone don't change membership: no recluster
+      if (newNodes.length || newEdges.length) refreshGalaxies(g);
+      awaitLayout(delta.nodes);
+    } catch (err) {
+      console.error("graph delta failed; reloading the full graph", err);
+      await loadGraph();
+    }
+  }
 
   // Filters are a visibility mask on the engine — never a data reload.
   useEffect(() => {
@@ -166,7 +230,7 @@ export function App() {
       error: false,
     });
     pendingFocus.current = r.source_id;
-    await loadGraph();
+    await loadDelta();
   }
 
   function closeDossier() {
@@ -182,7 +246,23 @@ export function App() {
         msg: `“${dismissed}” dismissed — it won't be charted again.`,
         error: false,
       });
-      await loadGraph();
+      // the server deleted the node and its edges; mirror that locally
+      const g = graphRef.current;
+      const wire = wireRef.current;
+      const key = String(id);
+      awaitingLayout.current.delete(id);
+      if (g && wire && g.hasNode(key)) {
+        g.dropNode(key);
+        sizeByWeight(g, configRef.current);
+        wireRef.current = {
+          ...wire,
+          nodes: wire.nodes.filter((n) => n.id !== id),
+          edges: wire.edges.filter((e) => e.src !== id && e.dst !== id),
+        };
+        refreshGalaxies(g);
+      } else {
+        await loadGraph();
+      }
     } catch (err) {
       setToast({
         msg: err instanceof Error ? err.message : "Couldn't dismiss the star.",

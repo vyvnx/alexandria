@@ -13,12 +13,6 @@ import type { EdgeId, NodeId } from "../model/types";
 
 export type { Galaxy, GalaxyMap } from "../model/galaxies";
 
-export interface EngineOptions {
-  /** Run the layout as a visible "settle" animation. Off → lay out instantly
-      (used for prefers-reduced-motion). */
-  animateLayout?: boolean;
-}
-
 /** Per-node visual overrides — size ← PageRank, color ← community/kind.
     Pushed in once the WASM algo core (Phase 2) computes them. */
 export interface NodeVisualAttrs {
@@ -31,9 +25,6 @@ export interface EngineEvents {
   /** A node click carries its id; a click on empty sky carries null (deselect). */
   click: { id: NodeId | null };
   cameraChange: { ratio: number };
-  /** A layout actually ran and came to rest — final positions, ready to
-      persist. Not emitted when the engine skips layout (everything placed). */
-  settled: { positions: Record<NodeId, { x: number; y: number }> };
 }
 export type EngineEventName = keyof EngineEvents;
 export type EngineEventHandler<E extends EngineEventName = EngineEventName> = (
@@ -44,10 +35,11 @@ export interface GraphEngine {
   /** Mount the renderer into a container element. (The spec names a canvas;
       we take the container because Sigma manages its own canvas layers and
       cosmos.gl accepts a div too — keeps the seam honest for both.) */
-  init(container: HTMLElement, opts?: EngineOptions): void;
+  init(container: HTMLElement): void;
 
-  /** Push the in-memory graphology model. The engine reads positions if
-      present and otherwise lays out. */
+  /** Push the in-memory graphology model. The engine draws the positions it
+      carries; the server lays the graph out (unplaced nodes keep their seeds
+      until its positions arrive). */
   setData(graph: Graph): void;
 
   /** Toggle visibility by attribute mask — NEVER a data reload. */
@@ -70,9 +62,8 @@ export interface GraphEngine {
   /** Programmatic selection (mirrors a click), recolours the neighborhood. */
   select(id: NodeId | null): void;
 
-  /** Layout lifecycle (engine runs it on GPU or in a worker). */
-  startLayout(): void;
-  stopLayout(): void;
+  /** Node x/y were edited in place (a server layout delta): redraw. */
+  positionsChanged(): void;
 
   on<E extends EngineEventName>(event: E, cb: EngineEventHandler<E>): void;
 

@@ -94,7 +94,7 @@ export function NodeInspector({
           )}
 
           <section>
-            <span className="eyebrow mb-1.5 block">Connections · {detail.neighbors.length}</span>
+            <span className="eyebrow mb-1.5 block">Connections · {detail.neighbor_total ?? detail.neighbors.length}</span>
             {detail.neighbors.length === 0 ? (
               <p className="text-[0.82rem] text-vellum/90">No connections charted yet.</p>
             ) : (

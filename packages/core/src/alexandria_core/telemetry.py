@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 from .logging_config import get_logger
-from .providers.base import Extraction, Relation, TopicMatch, Vector
+from .providers.base import Digest, Extraction, Relation, TopicMatch, Vector
 
 log = get_logger("telemetry")
 
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS execution (
 CREATE TABLE IF NOT EXISTS llm_call (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   execution_id INTEGER,                    -- NULL outside an ingest (e.g. /search embeds)
-  task TEXT NOT NULL,                      -- summarize|extract|relate|same_topic|embed|describe_image
+  task TEXT NOT NULL,                      -- summarize|extract|relate|digest|same_topic|embed|describe_image
   model TEXT NOT NULL DEFAULT '',
   prompt_tokens INTEGER,
   completion_tokens INTEGER,
@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS llm_call (
   duration_ms INTEGER NOT NULL,
   at TEXT NOT NULL
 );
+-- spend_since() runs on every worker tick when budgets are set
+CREATE INDEX IF NOT EXISTS idx_llm_call_at ON llm_call(at);
 """
 
 
@@ -305,6 +307,10 @@ class MeteredLLM:
     def relate(self, names: list[str], text: str) -> list[Relation]:
         return _metered(self._store, self.inner, "relate",
                         lambda: self.inner.relate(names, text))
+
+    def digest(self, text: str, **kw) -> Digest | None:
+        return _metered(self._store, self.inner, "digest",
+                        lambda: self.inner.digest(text, **kw))
 
     def same_topic(self, label_a: str, label_b: str) -> TopicMatch:
         return _metered(self._store, self.inner, "same_topic",

@@ -29,15 +29,15 @@ def build_adjacency(store, *, include_kinds: set[str] | None = None) -> Adjacenc
     """Undirected weighted adjacency from the live store. Typed edges weigh
     1.0; `similar-to` keeps its cosine weight. Isolated nodes are included
     (pagerank needs the full node set for its distribution)."""
-    nodes = store.all_nodes()
-    keep = {n.id for n in nodes if include_kinds is None or n.kind in include_kinds}
+    nodes, edges = store.graph_rows()
+    keep = {n[0] for n in nodes if include_kinds is None or n[1] in include_kinds}
     adj: Adjacency = {v: {} for v in keep}
-    for e in store.all_edges():
-        if e.src_id not in keep or e.dst_id not in keep:
+    for src, dst, _type, weight in edges:
+        if src not in keep or dst not in keep:
             continue
-        w = e.weight if e.weight is not None else 1.0
-        adj[e.src_id][e.dst_id] = w
-        adj[e.dst_id][e.src_id] = w
+        w = weight if weight is not None else 1.0
+        adj[src][dst] = w
+        adj[dst][src] = w
     return adj
 
 
@@ -175,17 +175,21 @@ def suggest_links(adj: Adjacency, *, top: int = 10, min_common: int = 2,
                   ) -> list[tuple[int, int, int]]:
     """Non-adjacent pairs ranked by shared-neighbor count ("connections you
     haven't drawn yet").
-    # ponytail: O(V²) pair scan — LSH blocking (roadmap C1) when the graph is huge
     """
-    nodes = sorted(adj)
+    # walk two hops: every b reachable through some u is a candidate for a,
+    # and the number of distinct u is their common-neighbor count. same output
+    # as comparing every pair, at O(sum of deg^2) instead of O(V^2).
     out: list[tuple[int, int, int]] = []
-    neighbor_sets = {v: set(adj[v]) for v in nodes}
-    for i, a in enumerate(nodes):
-        for b in nodes[i + 1:]:
-            if b in adj[a]:
+    for a in sorted(adj):
+        common: dict[int, int] = {}
+        for u in adj[a]:
+            if u == a:
                 continue
-            common = len(neighbor_sets[a] & neighbor_sets[b])
-            if common >= min_common:
-                out.append((a, b, common))
+            for b in adj[u]:
+                if b > a and b != u:
+                    common[b] = common.get(b, 0) + 1
+        for b, n in common.items():
+            if n >= min_common and b not in adj[a]:
+                out.append((a, b, n))
     out.sort(key=lambda t: (-t[2], t[0], t[1]))
     return out[:top]

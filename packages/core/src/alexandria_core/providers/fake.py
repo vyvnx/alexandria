@@ -2,7 +2,7 @@ import hashlib
 import math
 import re
 
-from .base import Extraction, ExtractedNode, Relation, TopicMatch, Vector
+from .base import Digest, Extraction, ExtractedNode, Relation, TopicMatch, Vector
 
 _CAP = re.compile(r"\b([A-Z][a-zA-Z0-9]+)\b")
 
@@ -39,6 +39,12 @@ class FakeLLM:
             rels.append(Relation(src_name=names[i], dst_name=names[i + 1],
                                  type="uses", evidence="adjacent in fake extraction"))
         return rels
+
+    def digest(self, text: str, *, abstraction: str = "balanced",
+               interests=(), avoid=()) -> Digest:
+        ex = self.extract(text, abstraction=abstraction, interests=interests, avoid=avoid)
+        names = [n.name for n in ex.entities + ex.concepts]
+        return Digest(self.summarize(text), ex, self.relate(names, text))
 
     def same_topic(self, label_a: str, label_b: str) -> TopicMatch:
         decided = self._decisions.get((label_a, label_b))

@@ -1,13 +1,15 @@
-import math
+import functools
 import re
 from dataclasses import dataclass
 
-from rapidfuzz import fuzz
+import numpy as np
+from rapidfuzz import fuzz, process
 
 from ..config import Settings
 from ..graph.store import GraphStore
 from ..graph.models import KIND_ENTITY, KIND_CONCEPT
 from ..logging_config import get_logger
+from .pool import bg
 from ..providers.base import ExtractedNode, LLMProvider, Vector
 
 log = get_logger("ingest")
@@ -25,6 +27,7 @@ class Resolution:
     batch_canonical: int | None = None  # matched an earlier item in this same batch (index)
 
 
+@functools.lru_cache(maxsize=200_000)  # names recur across ingests
 def canonical_name(name: str) -> str:
     """Order-independent identity key: lowercase, strip possessives + punctuation,
     fold light plurals, drop articles, sort tokens. Possessives, plurals, word order
@@ -44,10 +47,17 @@ def canonical_name(name: str) -> str:
 
 
 def _cosine(a: Vector, b: Vector) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(x * x for x in b))
-    return dot / (na * nb) if na and nb else 0.0
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    na, nb = np.linalg.norm(a), np.linalg.norm(b)
+    return float(a @ b / (na * nb)) if na and nb else 0.0
+
+
+def _unit_rows(vecs: list[Vector]) -> np.ndarray | None:
+    if not vecs:
+        return None
+    m = np.asarray(vecs, dtype=np.float64)
+    n = np.linalg.norm(m, axis=1, keepdims=True)
+    return m / np.where(n == 0, 1, n)
 
 
 def drop_dismissed(store: GraphStore, extracted: list[ExtractedNode], vectors: list[Vector],
@@ -64,21 +74,28 @@ def drop_dismissed(store: GraphStore, extracted: list[ExtractedNode], vectors: l
     if not dismissed:
         return list(extracted), list(vectors)
     canon_dismissed = {canonical_name(name): name for name, _ in dismissed}
-    pos_vecs = [(name, pvec) for name, _w, pvec in (positives or []) if pvec is not None]
+    neg = [(name, dvec) for name, dvec in dismissed if dvec is not None]
+    pos = [(name, pvec) for name, _w, pvec in (positives or []) if pvec is not None]
+    # one matmul per pool instead of a python cosine per (node, record) pair
+    neg_m = _unit_rows([v for _, v in neg])
+    pos_m = _unit_rows([v for _, v in pos])
     kept_nodes: list[ExtractedNode] = []
     kept_vecs: list[Vector] = []
     for node, vec in zip(extracted, vectors):
         # an exact canonical-name match is a hard drop — the user named it.
         match = canon_dismissed.get(canonical_name(node.name))
-        if match is None:
-            neg_cos, neg_name = max(
-                ((_cosine(vec, dvec), name) for name, dvec in dismissed if dvec is not None),
-                key=lambda t: t[0], default=(0.0, None))
+        if match is None and neg_m is not None:
+            q = _unit_rows([vec])[0]
+            scores = neg_m @ q
+            j = int(np.argmax(scores))
+            neg_cos, neg_name = float(scores[j]), neg[j][0]
             if neg_cos >= settings.merge_threshold:
                 # knn score: recurring behaviour outvotes a nearby dismissal.
-                pos_cos, pos_name = max(
-                    ((_cosine(vec, pvec), name) for name, pvec in pos_vecs),
-                    key=lambda t: t[0], default=(0.0, None))
+                pos_cos, pos_name = 0.0, None
+                if pos_m is not None:
+                    pscores = pos_m @ q
+                    k = int(np.argmax(pscores))
+                    pos_cos, pos_name = float(pscores[k]), pos[k][0]
                 if pos_cos > neg_cos:
                     log.info("kept %r: interest %r (%.3f) outscores dismissed %r (%.3f)",
                              node.name, pos_name, pos_cos, neg_name, neg_cos)
@@ -108,13 +125,21 @@ def resolve(store: GraphStore, extracted: list[ExtractedNode], vectors: list[Vec
     amb_t = settings.ambiguous_threshold
     fuzzy_r = settings.fuzzy_ratio
 
-    # Stage 1 index: {canonical name -> node}, built once over store entity/concept nodes.
-    store_nodes = [n for n in store.all_nodes() if n.kind in (KIND_ENTITY, KIND_CONCEPT)]
-    canon_to_store: dict[str, object] = {}
-    for n in store_nodes:
-        canon_to_store.setdefault(canonical_name(n.name), n)
+    # Stage 1 index: {canonical name -> node id}, built once over store entity/concept
+    # nodes; the per-kind canon lists feed the stage-2 fuzzy scan.
+    canon_to_store: dict[str, int] = {}
+    by_kind: dict[str, _KindIndex] = {}
+    for nid, nkind, name in store.topic_nodes():
+        canon = canonical_name(name)
+        canon_to_store.setdefault(canon, nid)
+        ki = by_kind.setdefault(nkind, _KindIndex())
+        ki.ids.append(nid)
+        ki.names.append(name)
+        ki.canons.append(canon)
+        ki.pos[nid] = len(ki.ids) - 1
 
     out: list[Resolution] = []
+    gray: list = []                         # (resolution, candidate, future verdict)
     batch: list[dict] = []                  # earlier resolved items (in-memory half of the pool)
     batch_by_canon: dict[str, int] = {}     # canonical -> earliest batch index
 
@@ -126,22 +151,26 @@ def resolve(store: GraphStore, extracted: list[ExtractedNode], vectors: list[Vec
         # ---- Stage 1: exact canonical match (kind-agnostic, free) ----
         store_hit = canon_to_store.get(canon)
         if store_hit is not None:
-            res.existing_id = store_hit.id
+            res.existing_id = store_hit
         elif canon in batch_by_canon:
             res.batch_canonical = batch_by_canon[canon]
         else:
             # ---- Stage 2 + 3: fuzzy/embedding propose; embedding or LLM decides ----
-            cand = _best_candidate(store, store_nodes, kind, canon, vec, fuzzy_r, amb_t, batch)
+            cand = _best_candidate(store, by_kind.get(kind), kind, canon, vec, fuzzy_r, amb_t, batch)
             if cand is not None:
                 if cand.cosine >= merge_t:
                     _apply(res, cand)                      # auto-merge
-                elif cand.cosine >= amb_t and llm is not None and \
-                        llm.same_topic(node.name, cand.name).same_topic:
-                    _apply(res, cand)                      # gray zone — LLM said same
+                elif cand.cosine >= amb_t and llm is not None:
+                    # gray zone — ask the LLM; verdicts don't feed later items,
+                    # so all of this batch's questions run concurrently below
+                    gray.append((res, cand, bg(llm.same_topic, node.name, cand.name)))
 
         out.append(res)
         batch.append({"canon": canon, "name": node.name, "kind": kind, "vec": vec, "index": i})
         batch_by_canon.setdefault(canon, i)
+    for res, cand, verdict in gray:
+        if verdict.result().same_topic:
+            _apply(res, cand)                              # gray zone — LLM said same
     return out
 
 
@@ -152,23 +181,34 @@ def _apply(res: Resolution, cand: _Cand) -> None:
         res.batch_canonical = cand.batch_index
 
 
-def _best_candidate(store: GraphStore, store_nodes, kind: str, canon: str, vec: Vector,
+@dataclass
+class _KindIndex:
+    ids: list = None
+    names: list = None
+    canons: list = None
+    pos: dict = None
+
+    def __post_init__(self):
+        self.ids, self.names, self.canons, self.pos = [], [], [], {}
+
+
+def _best_candidate(store: GraphStore, index: _KindIndex | None, kind: str, canon: str, vec: Vector,
                     fuzzy_r: int, amb_t: float, batch: list[dict]) -> _Cand | None:
     cands: list[_Cand] = []
 
     # Embedding neighbours from the store (cosine comes straight from knn).
-    knn_cos = dict(store.knn(vec, _KNN_K))
-    for n in store_nodes:
-        if n.kind != kind:                 # Stage 3 is kind-aware; cross-kind only via Stage 1
-            continue
-        cos = knn_cos.get(n.id)
-        if cos is None and fuzz.token_set_ratio(canon, canonical_name(n.name)) >= fuzzy_r:
-            # Stage 2: fuzzy name proposes a candidate knn didn't surface; score it directly.
-            emb = store.get_embedding(n.id)
-            if emb is not None:
-                cos = _cosine(vec, emb)
-        if cos is not None:
-            cands.append(_Cand(cosine=cos, name=n.name, existing_id=n.id))
+    # Stage 3 is kind-aware; cross-kind only via Stage 1.
+    if index is not None:
+        knn_cos = {nid: cos for nid, cos in store.knn(vec, _KNN_K) if nid in index.pos}
+        # Stage 2: fuzzy name proposes candidates knn didn't surface; score them directly.
+        fuzzy = [index.ids[i] for _, _, i in process.extract(
+            canon, index.canons, scorer=fuzz.token_set_ratio, score_cutoff=fuzzy_r, limit=None)
+            if index.ids[i] not in knn_cos]
+        embs = store.get_embeddings(fuzzy)
+        for nid, emb in embs.items():
+            knn_cos[nid] = _cosine(vec, emb)
+        for nid, cos in knn_cos.items():
+            cands.append(_Cand(cosine=cos, name=index.names[index.pos[nid]], existing_id=nid))
 
     # Earlier items in this same batch (the in-memory half of the unified pool).
     for b in batch:

@@ -466,16 +466,10 @@ def test_positions_roundtrip_on_graph_wire(client):
     c, store = client
     a = store.add_node(KIND_CONCEPT, "a")
     b = store.add_node(KIND_CONCEPT, "b")
-    r = c.post("/api/graph/positions", json={"positions": {str(a): [1.234, -5.678]}})
-    assert r.status_code == 200 and r.json()["saved"] == 1
+    store.set_positions({a: (1.234, -5.678)})  # as the server layout writes them
     nodes = {n["id"]: n for n in c.get("/api/graph").json()["nodes"]}
     assert nodes[a]["x"] == 1.23 and nodes[a]["y"] == -5.68  # rounded to 2dp
     assert "x" not in nodes[b]  # unplaced ships no position
-
-def test_positions_rejects_malformed_body(client):
-    c, _ = client
-    assert c.post("/api/graph/positions",
-                  json={"positions": {"1": [1.0]}}).status_code == 422
 
 def test_graph_bbox_keeps_unplaced_nodes(client):
     c, store = client

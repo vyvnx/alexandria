@@ -1,11 +1,12 @@
 import base64
 import json
 from collections.abc import Sequence
+from typing import Annotated
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, StringConstraints, ValidationError
 
 from alexandria_core.logging_config import get_logger
-from alexandria_core.providers.base import Extraction, ExtractedNode, Relation, TopicMatch
+from alexandria_core.providers.base import Digest, Extraction, ExtractedNode, Relation, TopicMatch
 from alexandria_core.graph.models import TYPED_EDGES
 from alexandria_core.telemetry import add_usage
 
@@ -84,6 +85,15 @@ class _RelationsModel(BaseModel):
     relations: list[_Rel] = []
 
 
+class _DigestModel(BaseModel):
+    # required and non-empty: a missing summary must fail validation (and fall
+    # back to the separate calls), not store an empty one
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    entities: list[_Ent] = []
+    concepts: list[_Ent] = []
+    relations: list[_Rel] = []
+
+
 _EXTRACT_JSON = (
     'Return JSON {"entities":[{"name","type","description"}],'
     '"concepts":[{"name","description"}]}. Keep names canonical and short.'
@@ -122,7 +132,7 @@ _EXTRACT_SELECTIVITY = {
 
 
 def extract_sys(abstraction: str, *, interests: Sequence[str] = (),
-                avoid: Sequence[str] = ()) -> str:
+                avoid: Sequence[str] = (), json_tail: str = _EXTRACT_JSON) -> str:
     """System prompt for the extractor at a given abstraction level, optionally
     personalized: recurring topics as positive exemplars, dismissals as negative
     few-shots. The prompt tunes itself from the reader's behavior."""
@@ -134,11 +144,22 @@ def extract_sys(abstraction: str, *, interests: Sequence[str] = (),
     if avoid:
         ctx += ("The reader dismissed these as not interesting — never extract "
                 "them or close variants: " + ", ".join(avoid) + ".\n")
-    return _EXTRACT_FRAME + ctx + lead + _EXTRACT_JSON
+    return _EXTRACT_FRAME + ctx + lead + json_tail
 _ANSWER_SYS = (
     "Answer the question using ONLY the numbered context passages. Cite the "
     "passages you use as [n]. If the context is insufficient, say so plainly "
     "instead of guessing. Be concise."
+)
+# merged ingest call: the extract prompt with this tail in place of _EXTRACT_JSON,
+# so the model sees one output schema (summary + extraction + relations)
+_DIGEST_JSON = (
+    "Also summarize the text in 2-3 sentences, and give typed relations among the "
+    "entities and concepts you extracted: type in {uses, extends, contradicts, about, "
+    "authored-by}; src_name and dst_name must be names from your own entities/concepts; "
+    "evidence is a short quote/reason.\n"
+    'Return JSON {"summary":string,"entities":[{"name","type","description"}],'
+    '"concepts":[{"name","description"}],'
+    '"relations":[{"src_name","dst_name","type","evidence"}]}. Keep names canonical and short.'
 )
 _RELATE_SYS = (
     "Given a list of node names and the source text, return typed relations among them as JSON "
@@ -161,11 +182,13 @@ _TOPIC_SYS = (
 
 
 class OpenAIProvider:
-    def __init__(self, api_key: str, model: str, base_url: str | None = None):
+    def __init__(self, api_key: str, model: str, base_url: str | None = None,
+                 timeout: float = 300.0, max_retries: int = 1):
         from openai import OpenAI
         # base_url points this provider at any OpenAI-compatible server
         # (llama.cpp, vLLM, LM Studio, OpenRouter, ...); None ⇒ api.openai.com
-        self.client = OpenAI(api_key=api_key, base_url=base_url)
+        self.client = OpenAI(api_key=api_key, base_url=base_url,
+                             timeout=timeout, max_retries=max_retries)
         self.model = model
 
     def _create(self, **kwargs):
@@ -213,6 +236,22 @@ class OpenAIProvider:
         allowed = set(names)
         return [Relation(r.src_name, r.dst_name, r.type, r.evidence) for r in m.relations
                 if r.src_name in allowed and r.dst_name in allowed and r.type in TYPED_EDGES]
+
+    def digest(self, text: str, *, abstraction: str = "balanced",
+               interests: Sequence[str] = (), avoid: Sequence[str] = ()) -> Digest | None:
+        m = chat_validated(self._chat_json,
+                           extract_sys(abstraction, interests=interests, avoid=avoid,
+                                       json_tail=_DIGEST_JSON),
+                           text, _DigestModel)
+        if m is None:
+            return None
+        ents = [ExtractedNode(e.name, "entity", e.description, e.type) for e in m.entities]
+        cons = [ExtractedNode(c.name, "concept", c.description, None) for c in m.concepts]
+        # same filter as relate(): endpoints must be names this call extracted
+        allowed = {n.name for n in ents + cons}
+        rels = [Relation(r.src_name, r.dst_name, r.type, r.evidence) for r in m.relations
+                if r.src_name in allowed and r.dst_name in allowed and r.type in TYPED_EDGES]
+        return Digest(m.summary, Extraction(entities=ents, concepts=cons), rels)
 
     def same_topic(self, label_a: str, label_b: str) -> TopicMatch:
         prompt = f'Label A: "{label_a}"\nLabel B: "{label_b}"'
