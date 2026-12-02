@@ -62,6 +62,9 @@ export interface GraphEngine {
   /** Programmatic selection (mirrors a click), recolours the neighborhood. */
   select(id: NodeId | null): void;
 
+  /** The palette switched (node/edge colours already rewritten): redraw. */
+  themeChanged(): void;
+
   /** Node x/y were edited in place (a server layout delta): redraw. */
   positionsChanged(): void;
 

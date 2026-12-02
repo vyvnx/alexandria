@@ -14,25 +14,31 @@ import {
   type NodeKind,
   type VizConfig,
 } from "./types";
+import { blend, palette } from "./theme";
 
 /** Just the two sizing knobs from VizConfig; defaulted so callers/tests stay
     simple. The full config is threaded through from `GET /config` at runtime. */
 export type SizeConfig = Pick<VizConfig, "star_size_min" | "star_size_max">;
 const DEFAULT_SIZE: SizeConfig = { star_size_min: 4, star_size_max: 11 };
 
-const KIND_COLOR: Record<NodeKind, string> = {
-  source: "#e8c879", // brass-bright — the things you bring in; the brightest stars
-  entity: "#7fe3d6", // starlight — people / orgs / tools
-  concept: "#ece4d2", // vellum — ideas
-};
-
-const BRASS = "#cba34c";
-const ROSE = "#e0897c";
-
 export const kindColor = (kind: NodeKind): string =>
-  KIND_COLOR[kind] ?? "#ece4d2";
+  palette().kind[kind] ?? palette().kind.concept;
 export const edgeColor = (type: EdgeType): string =>
-  isSemantic(type) ? ROSE : BRASS;
+  isSemantic(type) ? palette().semanticEdge : palette().typedEdge;
+
+// alpha scaled by weight so weak similar-to links recede (§9)
+function edgeDisplayColor(type: string, weight: number | null | undefined): string {
+  const semantic = isSemantic(type);
+  const alpha = (semantic ? 0.35 + 0.45 * (weight ?? 0.5) : 0.7) * palette().edgeAlpha;
+  return blend(edgeColor(type as EdgeType), alpha);
+}
+
+/** Repaint every node and edge with the current palette, in place (a theme
+    switch) — a rebuild from wire data would drop deltas merged since load. */
+export function recolor(graph: Graph): void {
+  graph.updateEachNodeAttributes((_, a) => ({ ...a, color: kindColor(a.kind) }));
+  graph.updateEachEdgeAttributes((_, a) => ({ ...a, color: edgeDisplayColor(a.etype, a.weight) }));
+}
 
 /** Edge key is deterministic so highlight()/picking can reference edges by id. */
 export const edgeKey = (src: number, dst: number, type: string): EdgeId_ =>
@@ -96,13 +102,11 @@ function addWireEdge(graph: Graph, e: WireEdge): void {
   if (!graph.hasNode(src) || !graph.hasNode(dst)) return;
   const key = edgeKey(e.src, e.dst, e.type);
   if (graph.hasEdge(key)) return;
-  // alpha scaled by weight so weak similar-to links recede (§9)
   const semantic = isSemantic(e.type);
-  const alpha = semantic ? 0.35 + 0.45 * (e.weight ?? 0.5) : 0.7;
   graph.addEdgeWithKey(key, src, dst, {
     etype: e.type,
     weight: e.weight,
-    color: withAlpha(edgeColor(e.type), alpha),
+    color: edgeDisplayColor(e.type, e.weight),
     size: semantic ? 0.6 : 1,
   });
 }
@@ -253,14 +257,6 @@ export function carryPositions(prev: Graph, next: Graph): void {
     next.setNodeAttribute(node, "y", prev.getNodeAttribute(node, "y"));
     next.setNodeAttribute(node, "placed", true);
   });
-}
-
-function withAlpha(hex: string, alpha: number): string {
-  const h = hex.replace("#", "");
-  const r = parseInt(h.slice(0, 2), 16);
-  const g = parseInt(h.slice(2, 4), 16);
-  const b = parseInt(h.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
 }
 
 export type { NodeId };

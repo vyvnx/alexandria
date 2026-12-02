@@ -9,6 +9,7 @@ import type Graph from "graphology";
 import louvain from "graphology-communities-louvain";
 
 import type { NodeId, VizConfig } from "./types";
+import { palette } from "./theme";
 
 export interface Galaxy {
   id: string;
@@ -29,15 +30,6 @@ const DEFAULT_GALAXY: GalaxyConfig = { galaxy_resolution: 1.0, min_galaxy_size: 
 /* Stroke palette for zone boundaries — soft, atlas-map tints that read as
    faint outlines and stay clear of the kind hues (brass/starlight/vellum), so
    colour keeps meaning `kind` while the dashed outline means `zone`. */
-const GALAXY_PALETTE = [
-  "#9db4d8", // faint azure
-  "#c9a36a", // muted brass-gold
-  "#b58fb0", // dusty mauve
-  "#7fb8a6", // sea-glass teal
-  "#cf9b86", // clay rose
-  "#a6a2cc", // periwinkle
-  "#b9c08a", // sage
-];
 
 /* A fixed seed makes Louvain deterministic, so community membership, ids,
    colours, and names are stable across reloads (plan §3, "Determinism"). */
@@ -97,7 +89,7 @@ export function detectGalaxies(graph: Graph, cfg: GalaxyConfig = DEFAULT_GALAXY)
     byId.push({
       id,
       name: nameGalaxy(graph, members),
-      color: GALAXY_PALETTE[i % GALAXY_PALETTE.length],
+      color: palette().galaxy[i % palette().galaxy.length],
       members,
     });
     for (const m of members) nodeToGalaxy[m] = id;

@@ -1,11 +1,12 @@
-import { AlertTriangle, Sparkles, Telescope } from "lucide-react";
+import { AlertTriangle, Check, Moon, Sun } from "lucide-react";
 import type Graph from "graphology";
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "../api/client";
 import { useGraphEngine } from "../hooks/useGraphEngine";
 import { detectGalaxies } from "../model/galaxies";
-import { applyDelta, buildGraph, edgeKey, sizeByWeight } from "../model/graph";
+import { applyDelta, buildGraph, edgeKey, recolor, sizeByWeight } from "../model/graph";
+import { setPaletteTheme, type Theme } from "../model/theme";
 import {
   countGraph,
   defaultMask,
@@ -45,7 +46,15 @@ import { ChartProgress } from "../ui/ChartProgress";
 import { NodeInspector } from "../ui/NodeInspector";
 import { StatusBar } from "../ui/StatusBar";
 
+// index.html sets data-theme before first paint; the canvas palette follows it
+function initialTheme(): Theme {
+  const t: Theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  setPaletteTheme(t);
+  return t;
+}
+
 export function App() {
+  const [theme, setTheme] = useState<Theme>(initialTheme);
   const [graphData, setGraphData] = useState<GraphResponse | null>(null);
   const [counts, setCounts] = useState<GraphCounts | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
@@ -216,6 +225,24 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  function toggleTheme() {
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("theme", next);
+    } catch {
+      // private mode: the switch still works for this visit
+    }
+    setPaletteTheme(next);
+    setTheme(next);
+    const g = graphRef.current;
+    if (g) {
+      recolor(g);
+      refreshGalaxies(g); // galaxy colours come from the palette too
+    }
+    engineRef.current?.themeChanged();
+  }
+
   function focusAndSelect(id: number) {
     setSelectedId(id);
     const sid = String(id);
@@ -226,7 +253,7 @@ export function App() {
   async function handleIngested(r: IngestResult) {
     const lines = r.typed_edges_added + r.similar_edges_added;
     setToast({
-      msg: `Charted “${r.title}”. +${r.nodes_added} stars · ${r.nodes_reused} reused · +${lines} lines`,
+      msg: `Charted “${r.title}”. +${r.nodes_added} nodes · ${r.nodes_reused} reused · +${lines} edges`,
       error: false,
     });
     pendingFocus.current = r.source_id;
@@ -265,7 +292,7 @@ export function App() {
       }
     } catch (err) {
       setToast({
-        msg: err instanceof Error ? err.message : "Couldn't dismiss the star.",
+        msg: err instanceof Error ? err.message : "Couldn't dismiss the node.",
         error: true,
       });
     }
@@ -275,46 +302,49 @@ export function App() {
 
   return (
     <div className="app-bg relative h-full w-full overflow-hidden">
-      <div className="atlas-grid pointer-events-none absolute inset-0 z-0" />
       <div ref={containerRef} className="absolute inset-0 z-0" />
 
-      <header className="masthead-bg pointer-events-none absolute inset-x-0 top-0 z-20 flex items-baseline gap-3 px-[18px] pb-6 pt-3.5">
-        <h1 className="font-display text-[1.2rem] font-medium tracking-[0.01em]">Alexandria</h1>
-        <span className="eyebrow text-[0.62rem]">✦ celestial atlas</span>
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex flex-wrap items-center gap-x-5 gap-y-2 px-5 py-3">
+        <h1 className="font-display text-[1.05rem] font-medium">
+          {theme === "dark" ? "alexandria" : "Alexandria"}
+        </h1>
+        <ActionDock
+          onPick={focusAndSelect}
+          onIngested={handleIngested}
+          onStage={setIngestStage}
+          onIngestError={(msg) => setToast({ msg, error: true })}
+        />
+        <span className="flex-1" />
+        <AtlasMenu
+          mask={mask}
+          counts={counts}
+          onToggleKind={(k: NodeKind) => setMask((m) => toggleKind(m, k))}
+          onToggleEdgeType={(t: EdgeType) => setMask((m) => toggleEdgeType(m, t))}
+          onToggleZones={() => setMask((m) => toggleZones(m))}
+        />
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          title={theme === "dark" ? "Light theme" : "Dark theme"}
+          className="pointer-events-auto grid size-8 place-items-center text-vellum-dim transition-colors hover:text-vellum"
+        >
+          {theme === "dark" ? <Sun className="size-4" strokeWidth={1.75} /> : <Moon className="size-4" strokeWidth={1.75} />}
+        </button>
       </header>
 
       {isEmpty && (
         <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center text-center">
           <div className="max-w-[30ch]">
-            <Telescope
-              className="mx-auto size-9 text-brass-bright"
-              strokeWidth={1.5}
-            />
-            <h2 className="font-display mt-2.5 text-[1.85rem] font-medium">
-              The sky is empty
+            <h2 className="font-display text-[1.4rem] font-medium">
+              Nothing charted yet
             </h2>
-            <p className="mt-1 text-vellum-dim">
-              Click add or press N to start
+            <p className="mt-1.5 text-vellum-dim">
+              Press N to add a source
             </p>
           </div>
         </div>
       )}
-
-      <AtlasMenu
-        mask={mask}
-        counts={counts}
-        onToggleKind={(k: NodeKind) => setMask((m) => toggleKind(m, k))}
-        onToggleEdgeType={(t: EdgeType) => setMask((m) => toggleEdgeType(m, t))}
-        onToggleZones={() => setMask((m) => toggleZones(m))}
-      />
-
-      <ActionDock
-        onPick={focusAndSelect}
-        onIngested={handleIngested}
-        onStage={setIngestStage}
-        onIngestError={(msg) => setToast({ msg, error: true })}
-        defaultAbstraction={config.extraction_abstraction}
-      />
 
       <ChartProgress stage={ingestStage} />
 
@@ -346,16 +376,16 @@ function Toast({
   error?: boolean;
   children: React.ReactNode;
 }) {
-  const Icon = error ? AlertTriangle : Sparkles;
+  const Icon = error ? AlertTriangle : Check;
   return (
     <div
       role={error ? "alert" : "status"}
       className={`panel animate-rise absolute bottom-[2.6rem] left-1/2 z-50 flex max-w-[80vw] -translate-x-1/2 items-center gap-2 px-3.5 py-2.5 text-[0.82rem] ${
-        error ? "border-rose/55" : ""
+        error ? "!border-rose/55" : ""
       }`}
     >
       <Icon
-        className={`size-4 flex-none ${error ? "text-rose" : "text-brass-bright"}`}
+        className={`size-4 flex-none ${error ? "text-rose" : "text-vellum-dim"}`}
       />
       {children}
     </div>

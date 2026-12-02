@@ -1,14 +1,11 @@
 import type { Settings } from "sigma/settings";
 import type { NodeDisplayData, PartialButFor } from "sigma/types";
 
-/* Custom hover label. Sigma's default draws a near-white box behind the label,
-   which is unreadable against our near-white vellum text. Instead we draw an
-   ink-on-parchment map tag with a brass hairline — readable and on-theme.
-   It's canvas drawing, so it never touches React. */
+import { palette } from "../model/theme";
 
-const PARCHMENT = "#ece4d2"; // --vellum
-const INK = "#0c1030"; // --void
-const BRASS = "#cba34c"; // --brass
+/* Custom hover label. Sigma's default draws a near-white box behind the label,
+   unreadable on the dark theme. Instead we draw a flat tag in the current
+   palette with a hairline border. It's canvas drawing, so it never touches React. */
 
 type HoverData = PartialButFor<NodeDisplayData, "x" | "y" | "size" | "label" | "color">;
 
@@ -33,26 +30,19 @@ export function drawHover(
   const boxX = x + data.size + 5;
   const boxY = y - boxH / 2;
 
-  // Parchment tag with a soft drop shadow.
-  context.save();
-  context.shadowBlur = 12;
-  context.shadowColor = "rgba(0, 0, 0, 0.45)";
-  context.shadowOffsetY = 2;
+  const p = palette();
   context.beginPath();
-  roundRect(context, boxX, boxY, boxW, boxH, 6);
-  context.fillStyle = PARCHMENT;
+  roundRect(context, boxX, boxY, boxW, boxH, 2);
+  context.fillStyle = p.hoverBg;
   context.fill();
-  context.restore();
 
-  // Brass hairline border.
   context.beginPath();
-  roundRect(context, boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1, 6);
+  roundRect(context, boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1, 2);
   context.lineWidth = 1;
-  context.strokeStyle = BRASS;
+  context.strokeStyle = p.hoverBorder;
   context.stroke();
 
-  // Ink text.
-  context.fillStyle = INK;
+  context.fillStyle = p.hoverFg;
   context.textAlign = "left";
   context.textBaseline = "middle";
   context.fillText(label, boxX + padH, y + 1);

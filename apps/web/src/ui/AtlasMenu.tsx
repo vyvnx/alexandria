@@ -13,9 +13,8 @@ const TABS: { id: TabId; label: string; Icon: typeof Layers }[] = [
   { id: "insights", label: "Insights", Icon: Sparkles },
 ];
 
-/* The atlas menu — a floating spine dock at the chart's edge. Clicking a
-   spine opens the drawer on that tab (legend filters or the insights tab);
-   clicking the active spine again closes it. */
+/* The atlas menu — two top-bar buttons. Clicking one opens the drawer below
+   on that tab (legend filters or insights); clicking it again closes it. */
 export function AtlasMenu({
   mask,
   counts,
@@ -29,7 +28,7 @@ export function AtlasMenu({
   onToggleEdgeType: (t: EdgeType) => void;
   onToggleZones: () => void;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<TabId>("legend");
   // insights mounts on first visit and stays alive after, so switching
   // between tabs never refetches
@@ -46,31 +45,37 @@ export function AtlasMenu({
   }
 
   return (
-    <div className="pointer-events-auto absolute right-4 top-4 z-30 flex items-start gap-2 max-md:hidden">
+    <div className="pointer-events-auto relative flex items-center gap-1 max-md:hidden">
+      {TABS.map(({ id, label, Icon }) => {
+        const on = open && tab === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={on}
+            onClick={() => spineClick(id)}
+            className={`flex h-8 items-center gap-1.5 border-b px-2 text-[0.84rem] transition-colors [border-radius:var(--radius)] focus-visible:ring-2 focus-visible:ring-starlight focus-visible:outline-none ${
+              on ? "border-brass-bright text-vellum" : "border-transparent text-vellum-dim hover:text-vellum"
+            }`}
+          >
+            <Icon className="size-3.5 flex-none" strokeWidth={1.75} />
+            {label}
+          </button>
+        );
+      })}
+
       <motion.div
         aria-hidden={!open}
         initial={false}
-        animate={open ? { opacity: 1, x: 0 } : { opacity: 0, x: 10 }}
-        transition={{ duration: 0.24, ease: [0.22, 0.61, 0.36, 1] }}
+        animate={open ? { opacity: 1, y: 0 } : { opacity: 0, y: -4 }}
+        transition={{ duration: 0.18, ease: [0.22, 0.61, 0.36, 1] }}
         style={{ pointerEvents: open ? "auto" : "none" }}
-        className="panel "
+        className="panel absolute top-full right-0 mt-2 w-[300px]"
       >
-        <div className="flex items-center gap-2 px-3 pt-2.5 text-[0.64rem] uppercase tracking-[0.2em] text-vellum-dim/80">
-          <motion.span
-            key={tab}
-            initial={{ opacity: 0, y: 3 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            className="font-mono"
-          >
-            {tab}
-          </motion.span>
-          <div className="h-px flex-1 bg-line/60" aria-hidden />
-        </div>
         {/* both panes stay mounted (insights keeps its data) stacked in one
             grid cell, so the crossfade never reflows the drawer */}
         {/* pr clears the 6px scrollbar so row values never sit under it */}
-        <div className="thin-scrollbar grid max-h-[calc(100vh-11rem)] items-start overflow-y-auto py-2.5 pl-3 pr-4">
+        <div className="thin-scrollbar grid max-h-[calc(100vh-8rem)] items-start overflow-y-auto py-3 pl-4 pr-5">
           <TabPane active={tab === "legend"}>
             <Legend
               mask={mask}
@@ -87,38 +92,6 @@ export function AtlasMenu({
           )}
         </div>
       </motion.div>
-
-      <div className="flex flex-col gap-1 rounded-lg border border-line/60 bg-void-2/80 p-1 shadow-[0_18px_40px_-30px_#000] backdrop-blur">
-        {TABS.map(({ id, label, Icon }) => {
-          const on = open && tab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              title={label}
-              aria-pressed={on}
-              onClick={() => spineClick(id)}
-              className={`spine relative focus-visible:ring-2 focus-visible:ring-starlight focus-visible:outline-none ${
-                on ? "spine-on" : ""
-              }`}
-            >
-              {on && (
-                <motion.span
-                  layoutId="spine-active"
-                  transition={{ type: "spring", stiffness: 450, damping: 38 }}
-                  className="absolute inset-0 rounded-md bg-brass/15 shadow-[inset_2px_0_0_0_var(--color-brass),0_0_12px_-6px_var(--color-brass)]"
-                  aria-hidden
-                />
-              )}
-              <Icon
-                className="relative size-[13px] flex-none"
-                strokeWidth={1.6}
-              />
-              <span className="relative">{label}</span>
-            </button>
-          );
-        })}
-      </div>
     </div>
   );
 }
@@ -289,7 +262,7 @@ function InsightSection({
   const empty = Array.isArray(children) ? children.length === 0 : !children;
   return (
     <div>
-      <span className="font-mono text-[0.62rem] uppercase tracking-[0.18em] text-vellum-dim/90">
+      <span className="eyebrow">
         {title}
       </span>
       {empty ? (
@@ -311,12 +284,12 @@ function InsightRow({
   right: string;
 }) {
   return (
-    <li className="flex items-baseline justify-between gap-3 border-b border-vellum-dim/10 py-1 font-mono text-[0.7rem]">
+    <li className="flex items-baseline justify-between gap-3 border-b border-line py-1.5 text-[0.78rem]">
       <span className="flex min-w-0 items-baseline gap-1.5" title={left}>
         {rank != null && <span className="flex-none text-brass">{rank}</span>}
         <span className="truncate">{left}</span>
       </span>
-      <span className="flex-none text-vellum-dim">{right}</span>
+      <span className="flex-none font-mono text-[0.68rem] text-vellum-dim">{right}</span>
     </li>
   );
 }

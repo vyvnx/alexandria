@@ -14,6 +14,7 @@ import type { Settings } from "sigma/settings";
 import type { EdgeDisplayData, NodeDisplayData } from "sigma/types";
 
 import type { FilterMask } from "../model/filters";
+import { palette } from "../model/theme";
 import type { GalaxyMap } from "../model/galaxies";
 import { carryPositions } from "../model/graph";
 import type { EdgeId, NodeId } from "../model/types";
@@ -27,11 +28,6 @@ import type {
   NodeVisualAttrs,
 } from "./engine";
 
-// Dimmed tints applied to everything outside the current focus set, so a
-// selection reads as a lit constellation against a receded field.
-const MUTED_NODE = "rgba(120, 124, 158, 0.22)";
-const MUTED_EDGE = "rgba(80, 86, 120, 0.10)";
-const FOCUS_EDGE = "rgba(127, 227, 214, 0.92)"; // starlight — selected neighborhood (§9)
 
 // Galaxy-overlay geometry (fixed internal defaults — see plan §3). Tuned to
 // read like a celestial atlas: faint, smooth, generously spaced boundaries.
@@ -39,7 +35,6 @@ const HULL_PAD = 30; // px each hull vertex is pushed outward from the centroid
 const ZONE_DASH = [5, 7]; // delicate dashed-boundary pattern
 const ZONE_STROKE_ALPHA = 0.3; // discreet, like constellation lines on a sky chart
 const ZONE_LABEL_ALPHA = 0.6;
-const ZONE_FONT = '400 12px "JetBrains Mono", ui-monospace, monospace';
 
 // Above this many nodes, edges hide while the camera moves (render cost).
 const HIDE_EDGES_ON_MOVE_AT = 10_000;
@@ -161,10 +156,10 @@ export class SigmaEngine implements GraphEngine {
     return {
       allowInvalidContainer: true,
       // Sigma draws on a transparent canvas; the void gradient shows through.
-      defaultNodeColor: "#ece4d2",
-      defaultEdgeColor: "#cba34c",
-      labelColor: { color: "#ece4d2" },
-      labelFont: '"JetBrains Mono", ui-monospace, monospace',
+      defaultNodeColor: palette().kind.concept,
+      defaultEdgeColor: palette().typedEdge,
+      labelColor: { color: palette().label },
+      labelFont: palette().labelFont,
       labelSize: 11,
       labelWeight: "400",
       labelDensity: 0.7,
@@ -204,7 +199,7 @@ export class SigmaEngine implements GraphEngine {
       if (this.focusNodes.has(node)) {
         res.zIndex = 1;
       } else {
-        res.color = MUTED_NODE;
+        res.color = palette().mutedNode;
         res.label = "";
         res.zIndex = 0;
       }
@@ -236,11 +231,11 @@ export class SigmaEngine implements GraphEngine {
       const inFocus =
         this.focusEdges.has(edge) || (this.focusNodes.has(s) && this.focusNodes.has(t));
       if (inFocus) {
-        res.color = FOCUS_EDGE;
+        res.color = palette().focusEdge;
         res.size = (data.size ?? 1) * 1.6;
         res.zIndex = 1;
       } else {
-        res.color = MUTED_EDGE;
+        res.color = palette().mutedEdge;
         res.zIndex = 0;
       }
     }
@@ -363,7 +358,7 @@ export class SigmaEngine implements GraphEngine {
     ctx.lineWidth = 1.2;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
-    ctx.font = ZONE_FONT;
+    ctx.font = `400 12px ${palette().labelFont}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "top"; // names sit just below the zone
 
@@ -503,6 +498,15 @@ export class SigmaEngine implements GraphEngine {
       { x: pos.x, y: pos.y, ratio: opts?.zoom ?? 0.35 },
       { duration: opts?.durationMs ?? 600 },
     );
+  }
+
+  themeChanged(): void {
+    const s = this.sigma;
+    if (!s) return;
+    s.setSetting("labelColor", { color: palette().label });
+    s.setSetting("labelFont", palette().labelFont);
+    this.galaxiesDirty = true;
+    this.requestRefresh();
   }
 
   positionsChanged(): void {

@@ -30,10 +30,10 @@ export function StatusBar({ counts, health }: { counts: GraphCounts | null; heal
   return (
     <div
       role="status"
-      className="statusbar-bg pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-5 px-4 py-1.5 font-mono text-[0.72rem] tracking-[0.04em] text-vellum-dim"
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-center gap-5 px-5 py-2.5 font-mono text-[0.68rem] text-vellum-dim"
     >
-      <span>
-        {counts ? counts.nodes : "—"} stars · {counts ? counts.edges : "—"} lines
+      <span className="whitespace-nowrap">
+        {counts ? counts.nodes : "—"} nodes · {counts ? counts.edges : "—"} edges
       </span>
       <span className="flex-1" />
       <a href="/sources" className="pointer-events-auto hover:text-vellum">
@@ -47,13 +47,12 @@ export function StatusBar({ counts, health }: { counts: GraphCounts | null; heal
       </a>
       {health && (
         <>
-          <span>llm: {health.llm}</span>
-          <span>vec: {health.vec ? "on" : "off"}</span>
+          <span className="max-sm:hidden">llm: {health.llm}</span>
+          <span className="max-sm:hidden">vec: {health.vec ? "on" : "off"}</span>
         </>
       )}
-      <span className="flex items-center gap-1.5">
-        <span className="size-1.5 rounded-full bg-starlight shadow-[0_0_8px_var(--color-starlight)]" />
-        <span ref={fpsRef}>60</span> fps
+      <span className="flex items-center gap-1.5 max-sm:hidden">
+                <span ref={fpsRef}>60</span> fps
       </span>
     </div>
   );
