@@ -177,8 +177,8 @@ describe("positions (server-side positions spec)", () => {
 
 describe("colour + key helpers", () => {
   it("uses rose for semantic edges and brass for typed ones", () => {
-    expect(edgeColor("similar-to")).toBe("#e0897c");
-    expect(edgeColor("uses")).toBe("#cba34c");
+    expect(edgeColor("similar-to")).toBe("#5c5c59");
+    expect(edgeColor("uses")).toBe("#8a8a86");
   });
 
   it("builds a deterministic edge key", () => {

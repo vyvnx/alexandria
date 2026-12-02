@@ -20,7 +20,7 @@ export const EDGE_TYPES = [...TYPED_EDGES, SEMANTIC_EDGE] as const;
 export type EdgeType = (typeof EDGE_TYPES)[number];
 
 /* How much a source pulls into the graph, ordered least → most. The Add panel
-   slider walks these stops; "balanced" is the default. Mirrors the backend. */
+   slider walks these stops and opens at "abstract". Mirrors the backend. */
 export const ABSTRACTION_LEVELS = ["abstract", "balanced", "exhaustive"] as const;
 export type Abstraction = (typeof ABSTRACTION_LEVELS)[number];
 

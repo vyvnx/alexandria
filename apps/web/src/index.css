@@ -1,31 +1,54 @@
 @import "tailwindcss";
 
-/* ───────────────────────────────────────────────────────────────────────────
-   Alexandria — celestial-atlas theme (design spec §10), expressed as Tailwind
-   theme tokens. Colors here become `bg-*` / `text-*` / `border-*` utilities;
-   fonts become `font-*`; animations become `animate-*`; easings become `ease-*`.
-   ──────────────────────────────────────────────────────────────────────────── */
+/* alexandria theme tokens. the base @theme is the dark "noir" theme; the
+   light "paper" theme overrides the same vars under [data-theme="light"], so
+   every `bg-*` / `text-*` / `border-*` utility follows the switch. token names
+   are historical: void = ground, panel = surface, vellum = ink, brass = accent,
+   starlight = focus. */
 @theme {
-  --color-void: #0c1030;
-  --color-void-2: #0a0d28;
-  --color-panel: #141a40;
-  --color-panel-2: #11163a;
-  --color-line: #2a3168;
-  --color-vellum: #ece4d2;
-  --color-vellum-dim: #9a957f;
-  --color-brass: #cba34c;
-  --color-brass-bright: #e8c879;
-  --color-starlight: #7fe3d6;
+  --color-void: #060606;
+  --color-void-2: #0b0b0a;
+  --color-panel: #0b0b0a;
+  --color-panel-2: #0b0b0a;
+  --color-line: #262624;
+  --color-vellum: #e8e8e4;
+  --color-vellum-dim: #8a8a86;
+  --color-brass: #cfcfcb;
+  --color-brass-bright: #f6f6f2;
+  --color-starlight: #f6f6f2;
   --color-rose: #e0897c;
 
-  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
-  --font-body: "Hanken Grotesk", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-display: "Martian Mono", ui-monospace, monospace;
+  --font-body: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Martian Mono", ui-monospace, monospace;
 
-  --animate-reveal: reveal 360ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
-  --animate-rise: rise 360ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
-  --animate-fade: fade 220ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  --animate-reveal: reveal 220ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  --animate-rise: rise 220ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  --animate-fade: fade 180ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
   --ease-spring: cubic-bezier(0.34, 1.4, 0.5, 1);
+}
+
+:root {
+  --radius: 2px;
+  --panel-shadow: none;
+  color-scheme: dark;
+}
+[data-theme="light"] {
+  --color-void: #f3f1ea;
+  --color-void-2: #fbfaf6;
+  --color-panel: #fbfaf6;
+  --color-panel-2: #fbfaf6;
+  --color-line: #d9d6cc;
+  --color-vellum: #1b1b19;
+  --color-vellum-dim: #5f5e58;
+  --color-brass: #c2410c;
+  --color-brass-bright: #c2410c;
+  --color-starlight: #1b1b19;
+  --color-rose: #b42318;
+  --font-display: "Newsreader", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --panel-shadow: 0 1px 2px rgb(27 27 25 / 0.06), 0 12px 32px -16px rgb(27 27 25 / 0.18);
+  color-scheme: light;
 }
 
 @keyframes reveal {
@@ -57,140 +80,98 @@
     @apply bg-void text-vellum font-body antialiased;
   }
   ::selection {
-    background: color-mix(in srgb, var(--color-starlight) 16%, transparent);
+    background: color-mix(in srgb, var(--color-brass) 22%, transparent);
   }
 }
 
 @layer components {
-  /* Floating glass panel over the star field. */
+  /* flat surface: hairline border, no blur or glow. */
   .panel {
-    @apply rounded-[10px] border backdrop-blur-md;
-    border-color: color-mix(in srgb, var(--color-line) 80%, transparent);
-    background: linear-gradient(
-      color-mix(in srgb, var(--color-panel) 78%, transparent),
-      color-mix(in srgb, var(--color-void-2) 70%, transparent)
-    );
-    box-shadow:
-      0 18px 50px -28px #000,
-      inset 0 2px 0 0 color-mix(in srgb, var(--color-brass) 18%, transparent);
+    @apply bg-panel border border-line;
+    border-radius: var(--radius);
+    box-shadow: var(--panel-shadow);
   }
 
   .eyebrow {
-    @apply font-mono text-[0.72rem] uppercase tracking-[0.22em] text-brass;
+    @apply font-mono text-[0.7rem] text-vellum-dim;
   }
 
   .control {
-    @apply bg-void-2 text-vellum w-full rounded-md border px-2.5 py-2 transition;
-    border-color: var(--color-line);
+    @apply bg-void text-vellum w-full border border-line px-2.5 py-1.5 text-[0.84rem] transition-colors;
+    border-radius: var(--radius);
   }
   .control::placeholder {
-    color: color-mix(in srgb, var(--color-vellum-dim) 80%, transparent);
+    color: var(--color-vellum-dim);
   }
   .control:focus {
     @apply outline-none;
-    border-color: var(--color-starlight);
-    box-shadow:
-      0 0 0 1px var(--color-starlight),
-      0 0 18px -4px var(--color-starlight);
+    border-color: var(--color-brass-bright);
   }
 
   .btn {
-    @apply bg-panel inline-flex items-center justify-center gap-1.5 rounded-md border px-3.5 py-2 transition active:translate-y-px;
-    border-color: var(--color-line);
+    @apply bg-panel text-vellum inline-flex items-center justify-center gap-1.5 border border-line px-3 py-1.5 text-[0.84rem] transition-colors;
+    border-radius: var(--radius);
   }
   .btn:hover {
-    border-color: var(--color-brass);
+    border-color: var(--color-vellum-dim);
   }
   .btn:disabled {
-    @apply cursor-not-allowed opacity-50 active:translate-y-0;
+    @apply cursor-not-allowed opacity-50;
   }
+  /* the accent: silver on noir, vermilion on paper */
   .btn-primary {
-    border-color: color-mix(in srgb, var(--color-starlight) 55%, var(--color-line));
-    background: color-mix(in srgb, var(--color-starlight) 16%, var(--color-panel));
+    background: var(--color-brass-bright);
+    border-color: var(--color-brass-bright);
+    color: var(--color-void);
   }
   .btn-primary:hover {
-    border-color: var(--color-starlight);
-    background: color-mix(in srgb, var(--color-starlight) 26%, var(--color-panel));
+    border-color: var(--color-brass-bright);
+    opacity: 0.88;
   }
 
-  /* Abstraction slider — brass thumb riding a thin atlas-line track. */
+  /* abstraction slider — accent thumb on a hairline track. */
   .atlas-range {
     @apply w-full cursor-pointer appearance-none bg-transparent;
     height: 1.1rem;
   }
   .atlas-range::-webkit-slider-runnable-track {
-    height: 3px;
-    border-radius: 9999px;
-    background: color-mix(in srgb, var(--color-line) 90%, transparent);
+    height: 1px;
+    background: var(--color-line);
   }
   .atlas-range::-moz-range-track {
-    height: 3px;
-    border-radius: 9999px;
-    background: color-mix(in srgb, var(--color-line) 90%, transparent);
+    height: 1px;
+    background: var(--color-line);
   }
   .atlas-range::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    height: 14px;
-    width: 14px;
+    height: 12px;
+    width: 12px;
     margin-top: -5.5px;
     border-radius: 9999px;
     background: var(--color-brass-bright);
-    border: 1px solid color-mix(in srgb, var(--color-brass) 60%, #000);
-    box-shadow: 0 0 10px -1px color-mix(in srgb, var(--color-brass) 70%, transparent);
-    transition: box-shadow 140ms;
+    border: 0;
   }
   .atlas-range::-moz-range-thumb {
-    height: 14px;
-    width: 14px;
+    height: 12px;
+    width: 12px;
     border-radius: 9999px;
     background: var(--color-brass-bright);
-    border: 1px solid color-mix(in srgb, var(--color-brass) 60%, #000);
-    box-shadow: 0 0 10px -1px color-mix(in srgb, var(--color-brass) 70%, transparent);
+    border: 0;
   }
   .atlas-range:focus-visible {
     @apply outline-none;
   }
   .atlas-range:focus-visible::-webkit-slider-thumb {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-starlight) 35%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-starlight) 30%, transparent);
   }
   .atlas-range:focus-visible::-moz-range-thumb {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-starlight) 35%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-starlight) 30%, transparent);
   }
 
-  /* Atlas-menu spines: vertical tab buttons inside the menu dock.
-     vertical-rl flips the flex axes — "row" stacks icon over label, top to
-     bottom. The dock carries the glass; the active brass pill is a motion
-     shared-layout element that slides between tabs (see AtlasMenu). */
-  .spine {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    writing-mode: vertical-rl;
-    width: 28px;
-    padding: 9px 0 11px;
-    border-radius: 6px;
-    font-family: var(--font-mono);
-    font-size: 0.56rem;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--color-vellum-dim);
-    transition:
-      color 140ms,
-      background 140ms;
-  }
-  .spine:hover {
-    color: var(--color-vellum);
-    background: color-mix(in srgb, var(--color-void-2) 90%, transparent);
-  }
-  .spine-on {
-    color: var(--color-brass-bright);
-  }
-
-  /* Legend marks. */
+  /* legend marks. */
   .swatch {
-    @apply inline-block size-3 flex-none rounded-full;
-    box-shadow: 0 0 8px -1px currentColor;
+    @apply inline-block size-2.5 flex-none rounded-full;
   }
   .dash {
     @apply inline-block w-4 flex-none border-t-2;
@@ -201,7 +182,7 @@
 
   .thin-scrollbar {
     scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--color-line) 70%, transparent) transparent;
+    scrollbar-color: var(--color-line) transparent;
   }
   .thin-scrollbar::-webkit-scrollbar {
     width: 6px;
@@ -210,36 +191,12 @@
     background: transparent;
   }
   .thin-scrollbar::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--color-line) 80%, transparent);
+    background: var(--color-line);
     border-radius: 9999px;
   }
-  .thin-scrollbar::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--color-brass) 45%, var(--color-line));
-  }
 
-  /* The void with an atlas vignette + a barely-there equatorial grid. */
   .app-bg {
-    background: radial-gradient(
-      120% 120% at 50% 38%,
-      var(--color-void) 0%,
-      var(--color-void-2) 70%,
-      #07091d 100%
-    );
-  }
-  .masthead-bg {
-    background: linear-gradient(color-mix(in srgb, var(--color-void-2) 70%, transparent), transparent);
-  }
-  .statusbar-bg {
-    background: linear-gradient(transparent, color-mix(in srgb, var(--color-void-2) 70%, transparent));
-  }
-  .atlas-grid {
-    background-image:
-      linear-gradient(color-mix(in srgb, var(--color-line) 80%, transparent) 1px, transparent 1px),
-      linear-gradient(90deg, color-mix(in srgb, var(--color-line) 80%, transparent) 1px, transparent 1px);
-    background-size: 140px 140px;
-    opacity: 0.1;
-    -webkit-mask-image: radial-gradient(120% 90% at 50% 40%, #000 35%, transparent 78%);
-    mask-image: radial-gradient(120% 90% at 50% 40%, #000 35%, transparent 78%);
+    background: var(--color-void);
   }
 }
 

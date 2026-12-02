@@ -28,19 +28,19 @@ export function NodeInspector({
     <aside
       aria-hidden={!open}
       aria-label="Node details"
-      className={`panel absolute top-0 right-0 bottom-0 z-50 flex w-[min(380px,92vw)] flex-col !rounded-none border-l transition-transform duration-300 ease-out ${
+      className={`panel absolute top-0 right-0 bottom-0 z-50 flex w-[min(380px,92vw)] flex-col !rounded-none !border-y-0 !border-r-0 transition-transform duration-300 ease-out ${
         open ? "translate-x-0" : "translate-x-full"
       }`}
     >
       <header className="border-line/80 flex items-start gap-2 border-b p-4 pb-3">
         <div className="min-w-0 flex-1">
           {node && (
-            <span className="flex items-center gap-1.5 font-mono text-[0.72rem] tracking-[0.12em] text-vellum-dim uppercase">
+            <span className="eyebrow flex items-center gap-1.5">
               <span className="swatch" style={{ color: kindColor(node.kind), background: kindColor(node.kind) }} />
               {node.kind}
             </span>
           )}
-          <h2 className="font-display mt-1 text-[1.85rem] leading-tight font-medium break-words">
+          <h2 className="font-display mt-1.5 text-[1.4rem] leading-tight font-medium break-words">
             {node?.name ?? (loading ? "Charting…" : "")}
           </h2>
         </div>
@@ -48,7 +48,7 @@ export function NodeInspector({
           type="button"
           aria-label="Close"
           onClick={onClose}
-          className="grid size-7 flex-none place-items-center rounded-md border border-line text-vellum-dim transition hover:border-brass hover:text-brass-bright"
+          className="grid size-7 flex-none place-items-center border border-line text-vellum-dim transition-colors [border-radius:var(--radius)] hover:border-brass-bright hover:text-brass-bright"
         >
           <X className="size-4" />
         </button>
@@ -104,11 +104,11 @@ export function NodeInspector({
                     <button
                       type="button"
                       onClick={() => onPickNeighbor(nb.node.id)}
-                      className="bg-void-2/50 border-line/80 grid w-full grid-cols-[auto_1fr] gap-x-2.5 gap-y-0.5 rounded-md border p-2 text-left transition hover:border-brass"
+                      className="border-line grid w-full grid-cols-[auto_1fr] gap-x-2.5 gap-y-0.5 border p-2.5 text-left transition-colors [border-radius:var(--radius)] hover:border-vellum-dim"
                     >
                       <span
-                        className={`col-span-2 font-mono text-[0.72rem] tracking-[0.06em] ${
-                          isSemantic(nb.edge.type) ? "text-rose" : "text-brass"
+                        className={`col-span-2 font-mono text-[0.68rem] ${
+                          isSemantic(nb.edge.type) ? "text-vellum-dim" : "text-brass-bright"
                         }`}
                       >
                         {nb.edge.type}
@@ -131,13 +131,13 @@ export function NodeInspector({
               <button
                 type="button"
                 onClick={() => onDismiss(node.id)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 font-mono text-[0.72rem] tracking-[0.06em] text-vellum-dim transition hover:border-rose hover:text-rose"
+                className="btn px-2.5 py-1.5 text-[0.78rem] text-vellum-dim hover:border-rose hover:text-rose"
               >
                 <EyeOff className="size-3.5 flex-none" />
                 Not interested
               </button>
               <p className="mt-1.5 text-[0.72rem] leading-snug text-vellum-dim">
-                Removes this star and keeps the topic out of future charts.
+                Removes this node and keeps the topic out of future charts.
               </p>
             </section>
           )}
