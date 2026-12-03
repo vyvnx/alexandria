@@ -1,67 +1,100 @@
-# alexandria
+alexandria
+==========
 
 aggregate all your knowledge and find relations to it.
 
-ingest urls and notes, an llm pulls out the entities, they get embedded and
-stored in a graph, and you explore the whole thing as a map.
+ingest urls, notes and feeds. an llm pulls out the entities, they get
+embedded and stored in a graph, and you explore the whole thing as a map.
 
-
-## tech
-
-monorepo: turborepo, uv workspace (python), pnpm workspaces (js)
-
-- core (python): pydantic, sqlite + sqlite-vec, trafilatura, rapidfuzz
-- api (python): fastapi, uvicorn
-- engine (python): qwen3 embeddings (sentence-transformers), openai-compatible provider (works with any local server, e.g. llama.cpp)
-- web (typescript): vite, react, sigma.js, graphology, tailwind
-
-## run
-
-needs `uv` and `node` + `pnpm`.
-
-```sh
-uv sync            # python deps
-pnpm install       # js deps
-cp .env.example .env   # then set ALEX_OPENAI_API_KEY
+```
+  url · note · rss ─▶ dedup ─▶ trafilatura ─▶ llm: summarize · extract · relate
+                                                        │
+                                       qwen3 embeddings ┘
+                                                │
+                               sqlite + sqlite-vec graph
+                                    │            │
+                     pagerank · louvain      graphrag /ask
+                     betweenness · links     (cited answers)
+                                    │            │
+                                    ▼            ▼
+                               sigma.js map in the browser
 ```
 
-everything at once:
+inspired by [karpathy's gist](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f).
 
-```sh
-pnpm dev           # turbo runs every app
+
+what it does
+------------
+
+- **reads for you**: polls rss feeds, keeps only what's relevant to your topics
+- **thinks**: pagerank ranks your strongest interests, louvain finds topic
+  communities, betweenness surfaces the bridges between them, and link
+  prediction suggests connections you haven't made
+- **answers**: graphrag over a connected subgraph, every claim cited `[n]`
+- **watches cost**: per-task llm routing (send easy jobs to a small local
+  model), daily/monthly budgets, a ledger of every call
+
+the graph algorithms are written from the papers, not imported.
+
+
+stack
+-----
+
+```
+packages/core   python   pydantic, sqlite + sqlite-vec, trafilatura, rapidfuzz
+apps/http       python   fastapi, uvicorn                         :8000
+apps/engine     python   qwen3 embeddings, any openai-compatible llm  :8100
+apps/web        ts       vite, react, sigma.js, graphology, tailwind
 ```
 
-or one at a time:
+monorepo: turborepo, uv workspace, pnpm workspaces. works fully local with
+llama.cpp, vllm or lm studio.
+
+
+run
+---
+
+needs `uv`, `node` and `pnpm`.
 
 ```sh
-cd apps/http && uv run python -m api   # http://localhost:8000
-cd apps/web && pnpm dev                          # vite dev server
+uv sync
+pnpm install
+cp .env.example .env     # set ALEX_OPENAI_API_KEY or ALEX_OPENAI_BASE_URL
+pnpm dev                 # everything at once
 ```
 
-tests:
+one at a time:
 
 ```sh
-pnpm test          # or: uv run pytest
+cd apps/http && uv run python -m api
+cd apps/web && pnpm dev
 ```
 
-## deploy
+docker:
 
 ```sh
 docker compose up --build
 ```
 
-api on `:8000`, engine on `:8100`. in v1 the api embeds the engine in-process,
-so it runs standalone; the engine service is the seam for moving ml/gpu compute
-onto its own box later.
+the api embeds the engine in-process, so it runs standalone. the engine
+service is the seam for moving ml/gpu work onto its own box later.
 
-inspired by: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
 
-## Visual enrichment (optional)
+visual enrichment (optional)
+----------------------------
 
-Ingest can screenshot a page and have a VLM read tables/charts trafilatura drops.
-Opt in per source with `visual=true`. It needs the headless browser extra:
+screenshot a page and let a vlm read the tables and charts that text
+extraction drops. opt in per source with `visual=true`.
 
-    uv sync --extra visual
-    playwright install chromium
+```sh
+uv sync --extra visual
+playwright install chromium
+```
 
-Vision uses the same provider as `ALEX_LLM`, with `ALEX_OPENAI_VISION_MODEL`.
+
+test
+----
+
+```sh
+pnpm test        # or: uv run pytest
+```
